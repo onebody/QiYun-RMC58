@@ -6,6 +6,8 @@
 - 分析方式：逐模块读源码与文档；实际运行固件 host 测试、Web 单元测试、Android core 单元测试；检查 APK 元数据与签名
 - 未做：烧板、射频测量、真机 UI 操作、Web e2e、固件完整构建（固件由 Pages CI 在发布提交上构建）
 
+> **本报告的范围冻结在 0.9（2026-10-27，提交 `2a25967`）。** 0.10 与 0.11 两代的对外变化、产物表与门槛实测在 [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) 里，各代发布物另见 GitHub release 正文；这两代的架构与回归口径在 `docs/architecture/`（系统架构、双芯片协议、拓扑与接入方式）与 `docs/regression/baseline-2026-11-04/`。本报告下面的行号、文件清单、测试计数与风险条目都按 0.9 那棵树给出，不要当作当前 main 的现状读——尤其是仓库已改名 `onebody/QiYun-RMC58`、`rftrack/` 已并进 main、产物形态已换成 factory 合并镜像这三条。
+
 ---
 
 ## 0. 摘要
