@@ -48,6 +48,40 @@ test("成功路径：GET 带查询串、空值与 undefined 不进查询", async
   assert.deepEqual(seen[0], ["/api/nodes?site=3", "GET"]);
 });
 
+test("插件注册表清单与插件宿主清单使用不同端点", async () => {
+  const seen = [];
+  const api = createApi({
+    base: "/rftrack",
+    fetchImpl: fakeFetch(async (url, init) => {
+      seen.push([url, init.method]);
+      return response({ body: { instance_role: "site", plugins: [] } });
+    }),
+  });
+  assert.deepEqual(await api.registryPlugins(), { instance_role: "site", plugins: [] });
+  assert.deepEqual(seen, [["/rftrack/api/plugins", "GET"]]);
+});
+
+test("插件判定读口：场地、时间窗与 limit 原样进入查询", async () => {
+  const seen = [];
+  const api = createApi({
+    base: "/rftrack",
+    fetchImpl: fakeFetch(async (url, init) => {
+      seen.push([url, init.method]);
+      return response({ body: { site_id: 7, findings: [] } });
+    }),
+  });
+  const payload = await api.pluginFindings("com.fpv.interference-overlay", {
+    site: 7,
+    seconds: 3,
+    limit: 20,
+  });
+  assert.equal(payload.site_id, 7);
+  assert.deepEqual(seen, [[
+    "/rftrack/api/plugins/com.fpv.interference-overlay/findings?site=7&seconds=3&limit=20",
+    "GET",
+  ]]);
+});
+
 test("S6 的三个读端点：路径与查询名要和后端 routers/{samples,events}.py 对得上", async () => {
   const seen = [];
   const api = createApi({
@@ -233,6 +267,83 @@ test("调用账是有界的：满了丢最旧并计数（这条判据靠它，�
   assert.equal(calls.length, 3);
   assert.equal(dropped, 2);
   assert.equal(AUDIT_LIMIT, 200);
+});
+
+test("ZIP 安装：multipart 与 force 查询形状正确，成功也进入调用账", async () => {
+  let captured = null;
+  const api = createApi({
+    base: "/rftrack",
+    fetchImpl: fakeFetch(async (url, init) => {
+      captured = { url, init };
+      return response({ status: 201, body: { plugin: { plugin_id: "com.example.test" } } });
+    }),
+  });
+  const file = new File(["zip"], "test.zip", { type: "application/zip" });
+  assert.equal((await api.installZipPlugin(file, { force: true })).plugin.plugin_id, "com.example.test");
+  assert.equal(captured.url, "/rftrack/api/v1/ext/plugins/install?force=true");
+  assert.equal(captured.init.method, "POST");
+  assert.ok(captured.init.body instanceof FormData);
+  assert.equal(captured.init.body.get("file"), file);
+  assert.equal(captured.init.body.get("force"), "true");
+  assert.deepEqual(api.audit().calls.at(-1), { method: "POST", path: "/api/v1/ext/plugins/install", status: 201 });
+});
+
+test("ZIP 安装：网络失败也进入调用账，reason 保持 network_unreachable", async () => {
+  const api = createApi({
+    base: "",
+    fetchImpl: async () => { throw new TypeError("Failed to fetch"); },
+  });
+  await assert.rejects(() => api.installZipPlugin(new File(["zip"], "test.zip")), (error) => {
+    assert.equal(error.reason, "network_unreachable");
+    assert.equal(error.status, 0);
+    return true;
+  });
+  assert.deepEqual(api.audit().calls.at(-1), { method: "POST", path: "/api/v1/ext/plugins/install", status: 0 });
+});
+
+test("插件管理 token：只附加到 ext 插件写请求，可清除且不进入调用账", async () => {
+  const seen = [];
+  const api = createApi({
+    base: "",
+    fetchImpl: fakeFetch(async (url, init) => {
+      seen.push({ url, init });
+      return response({ status: 200, body: { ok: true } });
+    }),
+  });
+  api.setPluginAdminToken("  fixture-admin-token  ");
+  await api.plugins();
+  await api.putGlobalSettings({ version: 1 });
+  await api.installPlugin("/data/plugins/fixture");
+  await api.enablePlugin("com.example.fixture");
+  await api.disablePlugin("com.example.fixture");
+  await api.reloadPlugin("com.example.fixture");
+  await api.uninstallPlugin("com.example.fixture");
+
+  assert.equal(seen[0].init.headers.Authorization, undefined);
+  assert.equal(seen[1].init.headers.Authorization, undefined);
+  for (const request of seen.slice(2)) {
+    assert.equal(request.init.headers.Authorization, "Bearer fixture-admin-token");
+  }
+  assert.equal(JSON.stringify(api.audit()).includes("fixture-admin-token"), false);
+
+  api.setPluginAdminToken("");
+  await api.enablePlugin("com.example.fixture");
+  assert.equal(seen.at(-1).init.headers.Authorization, undefined);
+});
+
+test("ZIP 安装：自定义 multipart 请求也携带插件管理 token", async () => {
+  let headers = null;
+  const api = createApi({
+    base: "",
+    fetchImpl: fakeFetch(async (_url, init) => {
+      headers = init.headers;
+      return response({ status: 201, body: { ok: true } });
+    }),
+  });
+  api.setPluginAdminToken("fixture-zip-token");
+  await api.installZipPlugin(new File(["zip"], "fixture.zip"));
+  assert.equal(headers.Authorization, "Bearer fixture-zip-token");
+  assert.equal(headers["Content-Type"], undefined, "浏览器必须自行生成 multipart boundary");
 });
 
 test("touched()：断言「切场地没碰写端点」用的就是它", async () => {

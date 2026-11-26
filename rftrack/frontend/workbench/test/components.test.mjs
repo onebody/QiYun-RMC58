@@ -447,6 +447,12 @@ test('多频道矩阵：点一行就是联动，传的是频道号而不是结�
   assert.deepEqual(env.calls, [{ name: "linkChannel", args: [0] }]);
 });
 
+test('多频道矩阵：每个真实读数行暴露 overlay 可定位的零基档位', () => {
+  const { node } = render("channel-matrix", { frames: [samplesFrame()], effective: { refresh_ms: 200 } });
+  const rows = walk(node).filter((row) => row.tag === "tr" && hasClass(row, "clickable"));
+  assert.deepEqual(rows.map((row) => row.props["data-slot"]), [0, 1]);
+});
+
 // --- 四态：无数据 / 过期 / 断线 / unsupported --------------------------------
 
 test('四态·没有主体：四级里没选中板时说的是「没有选中的板」', () => {
@@ -520,6 +526,45 @@ test('有数就不说断线：帧留着、连接刚断，这一格仍画最后�
   assert.match(textOf(again), /重连中（第 1 次）/, "元信息里仍要看得见连接态");
 });
 
+// --- 频道卡片：实时帧，不是节点元数据 -----------------------------------------
+
+test("频道卡片：从实时节点读帧，按真实档位显示电平且不估算频率", () => {
+  const { node } = render("channel-cards", { frames: [samplesFrame()], effective: { refresh_ms: 200 } });
+  assert.equal(findByClass(node, "cc").length, 2);
+  assert.match(textOf(node), /-89\.1/);
+  assert.match(textOf(node), /2 档/);
+  assert.equal(findByClass(node, "cc").every((card) => !textOf(card).includes("MHz")), true, "档位卡片不显示估算频率");
+});
+
+test("频道卡片：只有真实读数 tile 暴露 overlay 可定位的零基档位", () => {
+  const { node } = render("channel-cards", {
+    frames: [samplesFrame({ channels: [point(0)] })],
+    effective: { refresh_ms: 200, slots: [0, 1] },
+  });
+  assert.deepEqual(
+    findByClass(node, "cc").map((card) => card.props["data-slot"]),
+    [0, undefined],
+    "板未报的占位 tile 不冒充当前读数",
+  );
+});
+
+test("频道卡片：配置档位只作筛选，板未报的档位不编读数", () => {
+  const { node } = render("channel-cards", {
+    frames: [samplesFrame({ channels: [point(0)] })],
+    effective: { refresh_ms: 200, slots: [0, 1] },
+  });
+  assert.equal(findByClass(node, "cc").length, 2);
+  assert.equal(findByClass(node, "cc--missing").length, 1);
+  assert.match(textOf(node), /板未报这档/);
+});
+
+test("频道卡片：有节点元数据但没有实时帧时显示空态，不访问 channels", () => {
+  const { node } = render("channel-cards", { effective: { refresh_ms: 200 } });
+  assert.equal(findByClass(node, "pill--empty").length, 1);
+  assert.match(textOf(node), /还没有这块板的帧/);
+  assert.equal(findByClass(node, "cc").length, 0);
+});
+
 // --- 单频道详情：帧里报了什么就摆什么 ------------------------------------------
 
 test('单频道详情：把这一档真报的量摆开，报不出的写成看得见的三条说明', () => {
@@ -553,6 +598,21 @@ test('单频道详情：空值一律画 —，不画成 0', () => {
   assert.equal(values.filter((row) => /EMA —/.test(row)).length, 1);
   assert.equal(values.filter((row) => /SNR —/.test(row)).length, 1);
   assert.equal(values.some((row) => /0\.0 dBFS/.test(row)), false, "把没测写成 0 dBFS 是这一层最贵的假话");
+});
+
+test('单频道详情：真实读数根节点暴露当前零基档位，缺帧时保持空态', () => {
+  const live = render("channel-detail", {
+    frames: [samplesFrame({ channels: [point(1)] })],
+    link: { kind: "channel", id: 1 },
+    effective: { refresh_ms: 200 },
+  });
+  assert.equal(live.node.props["data-slot"], 1);
+  const missing = render("channel-detail", {
+    frames: [samplesFrame({ channels: [point(1)] })],
+    link: { kind: "channel", id: 7 },
+    effective: { refresh_ms: 200 },
+  });
+  assert.equal(missing.node.props["data-slot"], undefined);
 });
 
 test('单频道详情：没有联动时先回落配置的第一档，再回落帧里的第一档', () => {
@@ -1327,6 +1387,10 @@ test('矩阵多节点：nodes 配置勾了就一段一节点，勾选顺序决�
   assert.match(textOf(sections[1]), /板 R1/);
   assert.match(textOf(node), /2 个节点（按配置勾选）/);
   assert.match(textOf(node), /离散频道电平，不是频谱/);
+  assert.deepEqual(
+    walk(node).filter((row) => row.tag === "tr" && hasClass(row, "clickable")).map((row) => row.props["data-slot"]),
+    [0, 1, 0, 1],
+  );
   assertNoInference(node);
 });
 

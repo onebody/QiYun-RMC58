@@ -1,0 +1,1 @@
+{"id": "com.example.system-status-panel", "version": "1.0.0", "entry": "plugin:create_plugin", "caps": ["web-panel"], "sandbox": "inproc", "panel_path": "panel", "config_schema": {}}

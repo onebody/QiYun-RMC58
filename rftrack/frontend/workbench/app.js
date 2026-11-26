@@ -21,11 +21,15 @@
 
 import { createApi } from "./api.js";
 import { build as buildComponents, declaredWithoutImpl, implWithoutDeclared } from "./components/index.js";
+import { create as pluginMarket } from "./components/plugin-market.js";
+import { create as receiverPanel } from "./components/receiver-panel.js?v=20261126d";
 import { fmtClock, stageNote } from "./components/parts.js";
-import { createContext } from "./context.js";
+import { createContext } from "./context.js?v=20261126d";
+import { createFrontendHooks } from "./frontend-hooks.js";
 import * as grid from "./grid.js";
 import { createLive } from "./live.js";
 import * as registry from "./registry.js";
+import { createBoardLink } from "./serial-link.js?v=20261126d";
 import { createStore } from "./store.js";
 import { statusPart as workspaceStatus, workspaceEntries } from "./workspaces.js";
 
@@ -58,6 +62,81 @@ export function mount(el, rtOverride) {
   const layoutName = ref("");
   // 观察器要等 workspace 元素真的渲染出来才有目标；卸载钩子必须在 setup 主体注册（见 root.setup）。
   let observer = null;
+
+  // --- 接收机直连（Web Serial）------------------------------------------------
+  // 直连板在工作台里用一个字符串 id 当节点号：服务端节点是整型，两者不会撞。
+  const LOCAL_NODE_ID = "local:widscan58";
+  const showReceiver = ref(false);
+  let lastLocalPush = 0;
+
+  /** 本地板在层级/板选择器里的那一行，形状照 `GET /api/nodes` 的字段来。 */
+  function localNodeRow() {
+    return {
+      node_id: LOCAL_NODE_ID,
+      site_id: context.state.siteId,
+      gateway_id: context.state.gatewayId,
+      display_name: boardLink.displayName(),
+      transport_addr: "USB 串口",
+      online: boardLink.state.status === "open",
+      // 只有电平类实时组件会读它；直连板按"有电平能力"登记。
+      capabilities: { levels: { supported: true } },
+    };
+  }
+
+  const boardLink = createBoardLink({
+    onSample: (frame) => {
+      if (context.state.siteId === null) return;
+      // 这几个组件按自己的 refresh_ms 重读，帧不必逐帧灌进 live；10 Hz 对显示足够，
+      // 也免得 50 帧/秒的 JSON 序列化成瓶颈。
+      const nowMs = Date.now();
+      if (nowMs - lastLocalPush < 100) return;
+      lastLocalPush = nowMs;
+      const ts = new Date(nowMs).toISOString();
+      live.handleText(
+        JSON.stringify({
+          kind: "samples",
+          site_id: context.state.siteId,
+          node_id: LOCAL_NODE_ID,
+          gateway_id: context.state.gatewayId,
+          display_name: boardLink.displayName(),
+          transport_addr: "USB 串口",
+          source: "real",
+          seq: frame.seq,
+          mode: frame.mode,
+          loKhz: frame.loKhz,
+          tMs: frame.tMs,
+          ts,
+          channels: frame.channels.map((point) => ({ ...point, ts })),
+        })
+      );
+    },
+    onMeta: () => {
+      // 型号/频道方案/模式回来之后名字才完整，这时把板那一行补一次。
+      if (boardLink.state.status === "open") context.addLocalNode(localNodeRow());
+    },
+    onUpdate: () => signal.bump(),
+  });
+
+  const receiver = {
+    async connect() {
+      await boardLink.connect();
+      if (boardLink.state.status === "open") {
+        context.addLocalNode(localNodeRow());
+        // 连上就看它：用户点「连接」的意图就是"把这块板给我看"。
+        actions.selectNode(LOCAL_NODE_ID);
+      }
+      signal.bump();
+    },
+    async disconnect() {
+      await boardLink.disconnect();
+      context.removeLocalNode(LOCAL_NODE_ID);
+      signal.bump();
+    },
+    close() {
+      showReceiver.value = false;
+      signal.bump();
+    },
+  };
 
   /** 上一屏点中的那一格：格子还在就把它选回来，不在了就当没这回事（不硬造一个选中态）。 */
   function restoreSelection(siteId) {
@@ -96,7 +175,9 @@ export function mount(el, rtOverride) {
     selectNode(nodeId) {
       // 下拉给的是字符串，`node_id` 是整数：不同一处，选中态会当场掉回第一块板，
       // 状态栏那句"板 = …"就成了假的（`selectRelay`/`selectGateway` 同一条口径）。
-      const id = Number(nodeId);
+      // 直连板是个例外——它的 id 本来就是字符串（`local:…`），转成 Number 会变成 NaN。
+      const numeric = Number(nodeId);
+      const id = Number.isFinite(numeric) ? numeric : String(nodeId);
       context.selectNode(id);
       store.linkTo("node", id);
       remember();
@@ -244,8 +325,17 @@ export function mount(el, rtOverride) {
     context.persist();
   }
 
-  const deps = { store, context, live, actions, signal, registry, api };
+  const deps = { store, context, live, actions, signal, registry, api, boardLink, receiver };
   const kit = buildComponents(rt, deps);
+  // 前端 hook 由根工作台持有；市场只通知“插件状态变了”，不自己 import 或 patch。
+  const frontendHooks = createFrontendHooks({ api, deps: { ...deps, rt } });
+  // 插件市场组件：跨三个宿主共用同一套 /api/v1/ext/plugins REST 端点
+  const pluginMarketView = pluginMarket(rt, {
+    ...deps,
+    onPluginsChanged: (change) => frontendHooks.changed(change),
+  });
+  // 接收机直连面板：Web Serial 那一套（连接/模式/频段/读数）都在这里画。
+  const receiverPanelView = receiverPanel(rt, deps);
 
   // --- 几何 -------------------------------------------------------------------
 
@@ -465,6 +555,41 @@ export function mount(el, rtOverride) {
         "本位置没有接入机"
       ),
       picker("板", ctx.scopeNodes, "node_id", (row) => row.display_name, ctx.nodeId, actions.selectNode, "这台接入机没有板"),
+      // 直连入口和「板」并排：没有接入机的现场，就是从这里把本地板叫出来的。
+      h(
+        "button",
+        {
+          class: [
+            "btn",
+            boardLink.state.status === "open" ? "btn--primary" : null,
+            showReceiver.value ? "btn--active" : null,
+          ],
+          type: "button",
+          title: "直连接收机（Web Serial）",
+          onClick: () => {
+            showReceiver.value = !showReceiver.value;
+            signal.bump();
+          },
+        },
+        boardLink.state.status === "open" ? "接收机 已连接" : "连接接收机"
+      ),
+      // 浮动模式开关：默认 off，widget 正常 dock 在栅格里；开启后变成可拖动面板。
+      (() => {
+        const floatEnabled = typeof window.__fpvFloat !== "undefined" ? window.__fpvFloat.enabled : false;
+        return h(
+          "button",
+          {
+            class: ["btn", floatEnabled ? "btn--active fpv-float-btn is-on" : "fpv-float-btn"],
+            type: "button",
+            title: "浮动模式（默认关闭：widget dock 在栅格里）",
+            onClick: () => {
+              if (typeof window.__fpvFloat !== "undefined") window.__fpvFloat.toggle();
+              signal.bump();
+            },
+          },
+          floatEnabled ? "浮动 开" : "浮动 关"
+        );
+      })(),
       h("span", { class: "spacer" }),
       store.state.layouts.length
         ? h(
@@ -722,8 +847,13 @@ export function mount(el, rtOverride) {
       h("div", { class: "panel-tabs" }, [
         button("属性", () => { panel.value = "props"; signal.bump(); }, { primary: panel.value === "props" }),
         button("布局默认", () => { panel.value = "layout"; signal.bump(); }, { primary: panel.value === "layout" }),
+        button("🔌 插件市场", () => { panel.value = "plugins"; signal.bump(); }, { primary: panel.value === "plugins" }),
       ]),
-      panel.value === "layout" ? layoutDefaults() : widget ? widgetProps(widget) : h("p", { class: "muted" }, "点一块格子看它的生效值与来源链"),
+      panel.value === "plugins"
+        ? h(pluginMarketView)
+        : panel.value === "layout"
+          ? layoutDefaults()
+          : widget ? widgetProps(widget) : h("p", { class: "muted" }, "点一块格子看它的生效值与来源链"),
     ]);
   }
 
@@ -1054,6 +1184,8 @@ export function mount(el, rtOverride) {
     }
     await store.loadSchema();
     remember();
+    // 拉取 enabled 清单并 reconcile；市场里的启停/热重载/卸载也走同一个协调器。
+    await frontendHooks.refresh();
   }
 
   const root = {
@@ -1075,6 +1207,8 @@ export function mount(el, rtOverride) {
         drag.value = null;
         // 页面级的那条推送也要还：留着它，卸载重挂（例如降级重建）就会在同一场地的桶里坐两位订阅者。
         live.close();
+        // hook 可能 patch 了全局对象；根实例销毁时逐项调用 install 返回的 cleanup。
+        void frontendHooks.dispose();
       });
       return () => {
         tick.value;
@@ -1090,6 +1224,8 @@ export function mount(el, rtOverride) {
           ]),
           toolbar(),
           bootScreen() || h("div", { class: "cols" }, [library(), workspace(), propsPanel()]),
+          // 直连面板是浮层：不管当前是启动屏还是栅格，从顶部那个入口都能叫出来。
+          showReceiver.value ? h(receiverPanelView) : null,
           h(statusBarView),
         ]);
       };
@@ -1101,6 +1237,6 @@ export function mount(el, rtOverride) {
 
   // 产品内的诊断入口：排查"切场地有没有碰写端点""租约还得干净吗"不必再另开脚本。
   // `live` 也在里面：e2e 与人工排查读的是同一份连接账（帧数、来源、未知帧、跨场地行）。
-  globalThis.rftrackWorkbench = { api, context, store, registry, actions, live, instance, app };
+  globalThis.rftrackWorkbench = { api, context, store, registry, actions, live, instance, app, boardLink };
   return { api, context, store, actions, live, app: instance };
 }

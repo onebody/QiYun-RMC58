@@ -825,6 +825,40 @@ def test_the_started_runtime_consumes_offered_batches_on_its_own(client):
     ]
 
 
+def test_system_exit_from_a_plugin_feed_is_isolated_like_a_plugin_failure(client):
+    class ExitsFromFeed:
+        CONFIG_KEYS = ("threshold_db",)
+
+        def feed(self, batch, config):
+            raise SystemExit(7)
+
+    where = add_site(client, "alpha", "A场", 5)
+    enable_plugin(client, "alert-engine")
+    enable_plugin(client, "anomaly-detector")
+    runtime = runtime_for(client, implementations={
+        **IMPLEMENTATIONS,
+        "anomaly-detector": ExitsFromFeed,
+    })
+    runtime.refresh()
+
+    assert runtime.offer(one_batch(
+        gateway_id=where["gateway"], site_id=where["site"], node_id=where["node"]
+    )) == "queued"
+    result = runtime.run_once()
+
+    assert (result["plugins"], result["written"], result["errors"]) == (2, 1, 1)
+    broken = state_of(client, "anomaly-detector")
+    assert (broken.status, broken.errors, broken.last_error) == (
+        "failing", 1, "SystemExit: 7"
+    )
+    assert state_of(client, "alert-engine").status == "running"
+    assert [row.plugin_id for row in rows_of(client, PluginFinding)] == ["alert-engine"]
+    assert [item["plugin_id"] for item in runtime.status()["failing_plugins"]] == [
+        "anomaly-detector"
+    ]
+    assert "SystemExit: 7" in (runtime.problem() or "")
+
+
 def test_a_mock_batch_produces_a_mock_finding(client):
     """回放/模拟数据推出的判定必须带着 `mock`——否则一条推论会冒充实时。
 

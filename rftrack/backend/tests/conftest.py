@@ -41,6 +41,7 @@ def app(db_path):
     return create_app(
         Settings(
             db_path=db_path,
+            plugin_dir=db_path.parent / "plugins",
             dialer_enabled=False,
             retention_purge_enabled=False,
             capture_enabled=False,

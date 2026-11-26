@@ -505,7 +505,7 @@ def test_a_broken_file_does_not_stop_the_good_ones_playing(client, chain, tmp_pa
     pipeline, runner = stack(client, tmp_path)
 
     replay_status, capture_status = drive(
-        pipeline, runner, lambda r, p: r.chunks_fed == 10
+        pipeline, runner, lambda r, p: r.chunks_fed == 10 and p.frames == 10
     )
 
     assert [row["name"] for row in replay_status["recordings"]] == ["good"]

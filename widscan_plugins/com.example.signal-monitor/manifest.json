@@ -1,0 +1,1 @@
+{"id": "com.example.signal-monitor", "version": "1.0.0", "entry": "plugin:create_plugin", "caps": ["rule"], "sandbox": "inproc"}

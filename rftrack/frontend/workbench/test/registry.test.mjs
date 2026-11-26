@@ -29,15 +29,15 @@ function pointerResolves(file) {
   return existsSync(new URL(file, WORKBENCH)) || existsSync(new URL(file, ROOT));
 }
 
-test("十三个组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
+test("十四个组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
   assert.deepEqual(registry.COMPONENTS.map((entry) => entry.id), [
     "channel-matrix", "channel-detail", "combined-spectrum", "rssi-trend", "signal-events", "node-status", "site-tree",
     "channel-activity-heatmap", "target-inspector", "alert-feed",
-    "node-controls", "node-console", "node-rawiq",
+    "node-controls", "node-console", "node-rawiq", "channel-cards",
   ]);
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "live").map((entry) => entry.id),
-    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events"]
+    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events", "channel-cards"]
   );
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "api").map((entry) => entry.id),

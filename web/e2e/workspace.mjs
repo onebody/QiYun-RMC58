@@ -60,6 +60,8 @@ const panelState = () =>
       controls: rect("controls"),
       saved,
       dropHidden: document.querySelector(".panel-drop").hidden,
+      floatToggles: document.querySelectorAll(".float-toggle").length,
+      floatHandles: document.querySelectorAll(".float-resize").length,
       mainHeight: main.getBoundingClientRect().height,
     };
   });
@@ -86,6 +88,7 @@ let s = await panelState();
 check("wide screen starts in the free layout", /\bfree\b/.test(s.cls), s.cls);
 check("all seven panels are wrapped", s.count === 7, `${s.count}`);
 check("panels are absolutely placed", s.position === "absolute", s.position);
+check("only the workspace layout engine is installed", s.floatToggles === 0 && s.floatHandles === 0, `toggles=${s.floatToggles}, handles=${s.floatHandles}`);
 check("no saved layout before the first change", s.saved === null, JSON.stringify(s.saved));
 await shot("workspace-1-default");
 
@@ -210,6 +213,34 @@ check("the user's stack choice survives widening", /\bstack\b/.test(s.cls), s.cl
 await menuPick("Free layout");
 s = await panelState();
 check("free layout can be chosen again", /\bfree\b/.test(s.cls) && s.position === "absolute", s.cls);
+
+await page.evaluate(async () => {
+  const { app, store } = window.widscan58;
+  await app.device.close();
+  const channel = store.channels[0];
+  channel.latest = { ...channel.latest, flags: 1, floor: -100, peak: -50 };
+  store.touch();
+});
+await page.waitForFunction(() => {
+  const marker = document.querySelector('.panel[data-panel="channels"] .tile .interf-marker');
+  return marker?.style.display !== "none" && marker.className.includes("level-");
+}, { timeout: 3000 });
+check("interference marker appears for an occupied high-peak channel", true);
+await page.evaluate(() => {
+  window.widscan58.store.channels[0].latest = null;
+  window.widscan58.store.touch();
+});
+let markerCleared = true;
+try {
+  await page.waitForFunction(() => {
+    const tile = document.querySelector('.panel[data-panel="channels"] .tile');
+    const marker = tile.querySelector(".interf-marker");
+    return !tile.classList.contains("interf") && marker.style.display === "none";
+  }, { timeout: 1000 });
+} catch {
+  markerCleared = false;
+}
+check("interference marker clears when the latest frame disappears", markerCleared);
 check("no console errors", consoleErrors.length === 0, consoleErrors.slice(0, 3).join(" | "));
 
 await page.screenshot({ path: "e2e-out/workspace-free.png", fullPage: true });

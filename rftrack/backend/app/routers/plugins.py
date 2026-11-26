@@ -6,8 +6,8 @@
   （≤ `TICK_INTERVAL_S`）；响应里 `enabled` 与 `status` 是两个字段，页面不该把它们合成一句话。
 - **读的是本实例的运行时**。`/state` 与列表里那几条队列取自 `app.state.plugins`——与采集侧投喂的是
   同一个对象。换成"端点自己 new 一个"的话，它看到的队列永远是空的，而那不是空而是假。
-- **`?site=` 在这里不存在**。插件是**实例级**的登记（一支插件一条队列链），作用域才把它切到某个
-  场地或某台接入机；所以列表是全实例的，而"这一支管哪一片"由 `scope`/`scope_id` 两列说。
+- **列表与运行态是实例级的，判定按场地读**。插件登记不按场地复制，`scope`/`scope_id` 决定它管哪片；
+  `/findings` 则用 `site` 把同一支插件在不同场地的持久化判定分开，避免 overlay 串场。
 
 响应体故意不套 `response_model`：那二十来个字段在 `plugin_admin.as_view()` 里已经有一份，第二份
 只会漂移（同 `routers/bridge.py` 与 S6 那几条读侧的做法）。
@@ -42,6 +42,20 @@ def plugin_state(
     """一支插件的运行态。计数器来自库里那一行，队列来自本实例的运行时。"""
     return plugin_admin.state_payload(
         session, request.app.state.settings, plugin_id, request.app.state.plugins
+    )
+
+
+@router.get("/{plugin_id}/findings")
+def plugin_findings(
+    plugin_id: str,
+    session: Session = Depends(get_session),
+    site: int = Query(),
+    seconds: int = Query(default=5, ge=1, le=60),
+    limit: int | None = Query(default=None),
+) -> dict[str, Any]:
+    """按场地读最近窗口内的持久化判定；阈值是判定当时的场地生效值。"""
+    return plugin_admin.findings_payload(
+        session, plugin_id, site_id=site, seconds=seconds, limit=limit
     )
 
 

@@ -163,6 +163,14 @@ static void test_parse_url(void) {
     TEST_ASSERT_TRUE(ws_parse_url("ws://bridge.lan/local", host, sizeof(host), &port, path, sizeof(path), &why));
     TEST_ASSERT_EQUAL_UINT16(80, port);
     TEST_ASSERT_EQUAL_STRING("/local", path);
+    TEST_ASSERT_TRUE(ws_parse_url("192.168.99.7:8011/node", host, sizeof(host), &port, path, sizeof(path), &why));
+    TEST_ASSERT_EQUAL_STRING("192.168.99.7", host);
+    TEST_ASSERT_EQUAL_UINT16(8011, port);
+    TEST_ASSERT_EQUAL_STRING("/node", path);
+    TEST_ASSERT_TRUE(ws_parse_url("bridge.lan", host, sizeof(host), &port, path, sizeof(path), &why));
+    TEST_ASSERT_EQUAL_STRING("bridge.lan", host);
+    TEST_ASSERT_EQUAL_UINT16(80, port);
+    TEST_ASSERT_EQUAL_STRING("/node", path);
     /* every rejection below must say why, not just fail */
     TEST_ASSERT_FALSE(ws_parse_url("wss://h/node", host, sizeof(host), &port, path, sizeof(path), &why));
     TEST_ASSERT_EQUAL_STRING("wss_unsupported", why);
@@ -176,8 +184,10 @@ static void test_parse_url(void) {
     TEST_ASSERT_EQUAL_STRING("port", why);
     TEST_ASSERT_FALSE(ws_parse_url("ws://h:8011x/node", host, sizeof(host), &port, path, sizeof(path), &why));
     TEST_ASSERT_EQUAL_STRING("port", why);
-    TEST_ASSERT_FALSE(ws_parse_url("ws://h", host, sizeof(host), &port, path, sizeof(path), &why));
-    TEST_ASSERT_EQUAL_STRING("path", why);
+    TEST_ASSERT_TRUE(ws_parse_url("ws://h", host, sizeof(host), &port, path, sizeof(path), &why));
+    TEST_ASSERT_EQUAL_STRING("h", host);
+    TEST_ASSERT_EQUAL_UINT16(80, port);
+    TEST_ASSERT_EQUAL_STRING("/node", path);
     TEST_ASSERT_FALSE(ws_parse_url("ws://averyveryveryveryveryveryveryveryveryveryveryverylonghost.example.com:8011/node",
                                    host, 8, &port, path, sizeof(path), &why));
     TEST_ASSERT_EQUAL_STRING("host_length", why);

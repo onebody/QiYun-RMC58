@@ -1,0 +1,15 @@
+{
+  "id": "com.fpv.interference-overlay",
+  "version": "1.0.0",
+  "entry": "plugin:create_plugin",
+  "caps": ["rule", "web-panel"],
+  "sandbox": "inproc",
+  "min_host": "1.0.0",
+  "description": "在现有监测频点上叠加干扰信号悬浮标记，支持多窗口同步显示。包含 rule 后端（干扰检测算法）+ web-panel 前端（频点旁 emoji 标记 + tooltip + channel-matrix / channel-detail / combined-spectrum 三窗口同步高亮）。",
+  "author": "FPV Space",
+  "frontend_hooks": ["interference-detector"],
+  "config_schema": {
+    "interference_threshold_db": { "type": "number", "default": 30, "description": "连续档电平高出基线多少 dBFS 判为干扰" },
+    "min_span_slots": { "type": "integer", "default": 2, "description": "连续多少档以上触发判定（避免单帧尖峰）" }
+  }
+}

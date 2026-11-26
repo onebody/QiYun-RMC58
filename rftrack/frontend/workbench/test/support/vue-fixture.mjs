@@ -19,7 +19,7 @@ export function fakeRt() {
     }
     return { tag, props: props || {}, children: children === undefined ? null : children };
   };
-  const hooks = { mounted: [], updated: [] };
+  const hooks = { mounted: [], updated: [], unmounted: [] };
   const refs = [];
   return {
     h,
@@ -28,6 +28,7 @@ export function fakeRt() {
     computed: (fn) => ({ get value() { return fn(); } }),
     onMounted: (fn) => hooks.mounted.push(fn),
     onUpdated: (fn) => hooks.updated.push(fn),
+    onUnmounted: (fn) => hooks.unmounted.push(fn),
     nextTick: (fn) => { if (fn) fn(); return Promise.resolve(); },
     watchEffect: (fn) => fn(),
     hooks,

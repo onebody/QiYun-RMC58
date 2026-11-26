@@ -1,0 +1,17 @@
+{
+  "id": "com.fpv.float-windows",
+  "version": "1.0.0",
+  "entry": "plugin:create_plugin",
+  "caps": ["transformer", "web-panel"],
+  "sandbox": "inproc",
+  "min_host": "1.0.0",
+  "description": "把工作台的 grid widget 改成可拖动、可自由编排的浮动窗口。支持：标题栏拖动、右下角缩放、z-index 层级、点击选中置顶、位置持久化到 localStorage。可选启用所有 widget 浮动化，或只浮动指定 plugin_id。",
+  "author": "FPV Space",
+  "frontend_hooks": ["float-windows"],
+  "config_schema": {
+    "enable_hook": { "type": "bool", "default": true, "description": "前端 hook 是否启用" },
+    "float_mode": { "type": "string", "default": "all", "description": "all=所有 widget 浮动; whitelist=只浮动指定 plugin_id" },
+    "whitelist": { "type": "array", "default": [], "description": "float_mode=whitelist 时生效" },
+    "drag_threshold_px": { "type": "integer", "default": 4, "description": "鼠标移动多少 px 算一次拖拽开始" }
+  }
+}

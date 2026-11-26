@@ -875,17 +875,26 @@ async function forgetView() {
 
 async function reload() {
   await setViewport(1440, 900);
+  await inPage(() => { window.__rftrackReloadMarker = "old-document"; });
   await cdp.send("Page.reload", { ignoreCache: true });
   await setViewport(1440, 900);
-  await waitFor("刷新后又挂载完", () => inPage(() => Boolean(window.rftrackWorkbench && document.querySelector(".shell"))), { timeoutMs: 40000 });
+  // Page.reload 返回时旧文档仍可能应答 Runtime.evaluate；它的 shell、layout、loading
+  // 全都能满足下面的条件，必须等导航标记消失，才能确认读的是新文档。
+  await waitFor("刷新后进入新文档并挂载完", () => inPage(() =>
+    !window.__rftrackReloadMarker && Boolean(window.rftrackWorkbench && document.querySelector(".shell"))
+  ), { timeoutMs: 40000 });
   await waitFor("工具栏的四路层级标签", () => inPage(() => document.querySelectorAll(".toolbar .picker").length === 4), { timeoutMs: 20000 });
-  // `loading` 初值是 false，`load()` 起来才置 true——只等"不在 loading"会在这一帧空档里放行，
-  // 于是"刷新回来"那批判据读到的是 0 块格子，看起来像保存没入库。等到有结果为止。
-  await waitFor("刷新后这一轮加载有了结果（布局、错误或格子至少占一样）", () => inPage(() => {
-    const s = window.rftrackWorkbench.store.state;
-    return s.layout !== null || s.error !== null || s.widgets.length > 0;
+  // store 的 loading 归零时，异步 boot 可能还没 bump Vue；启动屏仍占着画布，DOM 格子数为 0。
+  // 必须同时等 boot 结束和 Vue 提交，不能把"库里有五格"当成"屏幕上有五格"。
+  await waitFor("启动结束且布局完成 DOM 渲染", () => inPage(() => {
+    const wb = window.rftrackWorkbench;
+    const s = wb.store.state;
+    return !wb.context.state.loading
+      && !s.loading
+      && (s.layout !== null || s.error !== null)
+      && Boolean(document.querySelector(".cols"))
+      && document.querySelectorAll(".widget").length === s.widgets.length;
   }), { timeoutMs: 25000 });
-  await waitFor("布局加载（不在 loading）", () => inPage(() => !window.rftrackWorkbench.store.state.loading));
 }
 
 async function shot(name) {
@@ -1437,6 +1446,10 @@ async function run() {
     expect(deletes.length === 2, `DELETE 是 ${deletes.length} 笔：${calls.join(", ")}`);
     expect(deletes.every((row) => /→ 204$/.test(row)), `DELETE 没都成功：${deletes.join(", ")}`);
     await reload();
+    await waitFor("刷新后删除的两格不再出现、其余五格完成渲染", async () => {
+      const ids = await widgetIds();
+      return ids.length === 5 && !ids.includes("channel-matrix-1") && !ids.includes("channel-matrix-2") ? ids : null;
+    }, { timeoutMs: 10000 });
     const ids = await widgetIds();
     expect(ids.length === 5 && !ids.includes("channel-matrix-1"), `刷新后格子是 ${ids.join(",")}`);
     return `${deletes.map((row) => row.split(" ")[1]).join(" / ")}；刷新后回到 5 格`;
@@ -1795,20 +1808,23 @@ async function run() {
       { urlPattern: "*npmmirror*", requestStage: "Request" },
     ],
   });
-  await cdp.send("Page.reload", { ignoreCache: true });
-  await setViewport(1440, 900);
+  await reload();
   await check("CDN 全断时页面照样挂载（仓库里的 vendor 副本不是摆设）", async () => {
-    await waitFor("挂载完", () => inPage(() => Boolean(window.rftrackWorkbench && document.querySelector(".shell"))), { timeoutMs: 25000 });
     expect(blocked.length >= 2, `只掐断了 ${blocked.length} 条：${blocked.join(", ")}`);
     const info = await inPage(() => ({
       version: (globalThis.Vue || {}).version || null,
       bootError: document.documentElement.dataset.bootError || null,
       vendor: performance.getEntriesByType("resource").map((row) => row.name).filter((name) => name.includes("/vendor/")),
       widgets: document.querySelectorAll(".widget").length,
+      stateWidgets: window.rftrackWorkbench.store.state.widgets.length,
+      contextLoading: window.rftrackWorkbench.context.state.loading,
+      storeLoading: window.rftrackWorkbench.store.state.loading,
+      bootState: (document.querySelector(".boot-state") || {}).textContent?.trim() || null,
     }));
     expect(info.bootError === null, `boot 标了 ${info.bootError}`);
     expect(info.vendor.length === 1, `本地副本走了 ${info.vendor.length} 次：${info.vendor.join(",")}`);
-    expect(info.widgets > 0, "页面起来了但一块格子都没画");
+    expect(info.widgets > 0 && info.widgets === info.stateWidgets,
+      `DOM 有 ${info.widgets} 格，store 有 ${info.stateWidgets} 格；context.loading=${info.contextLoading}，store.loading=${info.storeLoading}，启动屏=${info.bootState}`);
     return `掐断 ${blocked.length} 条 CDN 请求，改用 ${info.vendor[0].split("/").pop()}（Vue ${info.version}，${info.widgets} 格）`;
   });
   await cdp.send("Fetch.disable");

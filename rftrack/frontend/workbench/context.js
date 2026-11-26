@@ -45,6 +45,10 @@ export function createContext({ api, now = () => new Date(), staleAfterS = 120, 
     relays: [],
     gateways: [],
     nodes: [],
+    /** 服务端回的板（`GET /api/nodes`）：与直连的本地板分开存，层级重取不会把本地板冲掉。 */
+    remoteNodes: [],
+    /** 浏览器 Web Serial 直连进来的板。它不走接入机，所以带 `local: true`。 */
+    localNodes: [],
     /** 能力的事实来源就是"这一路调用真的答过话"，不是页面自己抄的一张表。 */
     loaded: { hierarchy: false, nodes: false },
     /** 每个场地自己记住的视图状态：切回 A 场地不该看到 B 场地的布局。 */
@@ -113,9 +117,36 @@ export function createContext({ api, now = () => new Date(), staleAfterS = 120, 
     ]);
     state.relays = relays;
     state.gateways = gateways;
-    state.nodes = nodes;
+    state.remoteNodes = nodes;
+    // 本地直连板不在服务端名册里：每次重取层级都把它拼回去，否则一次刷新就"板没了"。
+    state.nodes = nodes.concat(state.localNodes);
     state.loaded.hierarchy = true;
     state.loaded.nodes = true;
+  }
+
+  /**
+   * 登记/更新一块本地直连板（Web Serial）。`node_id` 用字符串，与整型的服务端节点不冲突。
+   * 已存在时只更新元信息，不换选中态——连上之后用户正在看的那块板不该被重连打断。
+   */
+  function addLocalNode(row) {
+    if (!row || row.node_id === undefined || row.node_id === null) return null;
+    const entry = { ...row, local: true };
+    const index = state.localNodes.findIndex((item) => item.node_id === entry.node_id);
+    if (index >= 0) state.localNodes[index] = entry;
+    else state.localNodes.push(entry);
+    state.nodes = state.remoteNodes.concat(state.localNodes);
+    reconcile();
+    return entry;
+  }
+
+  function removeLocalNode(nodeId) {
+    const before = state.localNodes.length;
+    state.localNodes = state.localNodes.filter((item) => item.node_id !== nodeId);
+    if (state.localNodes.length === before) return false;
+    state.nodes = state.remoteNodes.concat(state.localNodes);
+    if (state.nodeId === nodeId) state.nodeId = null;
+    reconcile();
+    return true;
   }
 
   /** 选中的对象可能被别人删掉了：回落规则只有一条——**回落了就要说出来**。 */
@@ -129,9 +160,11 @@ export function createContext({ api, now = () => new Date(), staleAfterS = 120, 
       state.gatewayId = null;
     }
     if (state.gatewayId === null && inScope.length) state.gatewayId = inScope[0].gateway_id;
-    const boards = state.gatewayId === null
-      ? []
-      : state.nodes.filter((row) => row.gateway_id === state.gatewayId);
+    // 本地直连板不挂在接入机下，所以不受"接入机为空 → 没有板"这条限制；
+    // 服务端的板仍按当前接入机过滤。
+    const boards = state.nodes.filter((row) =>
+      row.local === true ? true : state.gatewayId !== null && row.gateway_id === state.gatewayId
+    );
     if (state.nodeId !== null && !boards.some((row) => row.node_id === state.nodeId)) state.nodeId = null;
     if (state.nodeId === null && boards.length) state.nodeId = boards[0].node_id;
     state.scopeGateways = inScope;
@@ -198,6 +231,8 @@ export function createContext({ api, now = () => new Date(), staleAfterS = 120, 
     state.gatewayId = memo.gatewayId ?? null;
     state.nodeId = memo.nodeId ?? null;
     await loadHierarchy(siteId);
+    // 直连板跟着"现在看的场地"走：它在服务端没有归属，换场地时只改它记的场地号。
+    for (const item of state.localNodes) item.site_id = siteId;
     reconcile();
     persist();
     return memo;
@@ -310,6 +345,8 @@ export function createContext({ api, now = () => new Date(), staleAfterS = 120, 
     selectNode,
     refreshSites,
     loadHierarchy,
+    addLocalNode,
+    removeLocalNode,
     reconcile,
     memoryFor,
     persist,

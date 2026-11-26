@@ -79,7 +79,7 @@ export function create(rt, deps) {
             ? "—"
             : `${fmtHz(point.obwLoHz)} … ${fmtHz(point.obwHiHz)}`;
 
-        return h("div", { class: "detail" }, [
+        return h("div", { class: "detail", "data-slot": slot }, [
           meta,
           stateNote(rt, shown),
           field("板", row0.display_name || `节点 ${row0.node_id}`),

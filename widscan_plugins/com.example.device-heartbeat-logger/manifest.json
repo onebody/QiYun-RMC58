@@ -1,0 +1,1 @@
+{"id": "com.example.device-heartbeat-logger", "version": "1.0.0", "entry": "plugin:create_plugin", "caps": ["event-handler"], "sandbox": "inproc", "config_schema": {}}

@@ -92,6 +92,12 @@ export function createApi(options = {}) {
   const auditLimit = options.auditLimit ?? AUDIT_LIMIT;
   const calls = [];
   let dropped = 0;
+  let pluginAdminToken = "";
+
+  const pluginWriteHeaders = () => pluginAdminToken
+    ? { Authorization: `Bearer ${pluginAdminToken}` }
+    : {};
+  const isPluginWrite = (method, path) => method !== "GET" && path.startsWith("/api/v1/ext/plugins");
 
   function record(entry) {
     calls.push(entry);
@@ -107,7 +113,10 @@ export function createApi(options = {}) {
     try {
       response = await fetchImpl(url, {
         method,
-        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        headers: {
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(isPluginWrite(method, path) ? pluginWriteHeaders() : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (cause) {
@@ -139,6 +148,7 @@ export function createApi(options = {}) {
   return {
     base,
     audit: () => ({ calls: calls.slice(), dropped }),
+    setPluginAdminToken: (token) => { pluginAdminToken = String(token || "").trim(); },
     /** 只回最近一次某端点的调用，供"我根本没碰写端点"这类断言用。 */
     touched: (path, method = "POST") => calls.some((c) => c.path === path && c.method === method),
 
@@ -200,5 +210,45 @@ export function createApi(options = {}) {
       send("PUT", `/api/layouts/${layoutId}/widgets/${instanceId}`, payload),
     deleteWidget: (layoutId, instanceId) =>
       send("DELETE", `/api/layouts/${layoutId}/widgets/${instanceId}`),
+
+    // --- 第三方插件管理（plugin_host.HookSlots + 跨宿主通用 REST router）---
+    registryPlugins: () => get("/api/plugins"),
+    plugins: () => get("/api/v1/ext/plugins"),
+    pluginDetail: (pluginId) => get(`/api/v1/ext/plugins/${pluginId}`),
+    pluginFiles: (pluginId, { depth = 3 } = {}) => get(`/api/v1/ext/plugins/${pluginId}/files${query_string({ depth: depth || undefined })}`),
+    pluginStats: (pluginId) => get(`/api/v1/ext/plugins/${pluginId}/stats`),
+    pluginFindings: (pluginId, params = {}) => get(`/api/plugins/${pluginId}/findings`, params),
+    installPlugin: (sourcePath) => send("POST", "/api/v1/ext/plugins/install", { source_path: sourcePath }),
+    /** 安装 zip 包：multipart FormData，file 字段传 File 对象；force 覆盖已存在插件。 */
+    installZipPlugin: async (file, { force = false } = {}) => {
+      const body = new FormData();
+      body.append("file", file);
+      if (force) body.append("force", "true");
+      const url = `${base}/api/v1/ext/plugins/install${query_string({ force: force || undefined })}`;
+      let response;
+      try {
+        response = await fetchImpl(url, { method: "POST", body, headers: pluginWriteHeaders() });
+      } catch (cause) {
+        record({ method: "POST", path: "/api/v1/ext/plugins/install", status: 0 });
+        throw new ApiError({
+          status: 0,
+          reason: "network_unreachable",
+          detail: { cause: String(cause) },
+          path: "/api/v1/ext/plugins/install",
+          method: "POST",
+        });
+      }
+      const status = response.status;
+      record({ method: "POST", path: "/api/v1/ext/plugins/install", status });
+      let payload = null;
+      try { payload = await response.json(); } catch { payload = null; }
+      if (!response.ok) throw new ApiError({ ...normalize({ status, body: payload, path: "/api/v1/ext/plugins/install", method: "POST" }) });
+      return payload;
+    },
+    uninstallPlugin: (pluginId, { force = false } = {}) =>
+      send("DELETE", `/api/v1/ext/plugins/${pluginId}${query_string({ force: force || undefined })}`),
+    enablePlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/enable`, {}),
+    disablePlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/disable`, {}),
+    reloadPlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/reload`, {}),
   };
 }

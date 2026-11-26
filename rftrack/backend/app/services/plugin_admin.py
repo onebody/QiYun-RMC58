@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..models import (
     Gateway,
+    PluginFinding,
     PluginLog,
     PluginRegistry,
     PluginState,
@@ -44,6 +46,8 @@ from .plugin_runtime import EXECUTABLE_SCOPES
 #: 日志面板的缺省行数。`history.DEFAULT_ROWS`（600）是给曲线取数用的，日志要的是"最近几十条"；
 #: 上界仍然共用 `history.row_limit`（`MAX_ROWS`），不另立一套越界口径。
 LOG_LIMIT_DEFAULT = 50
+FINDING_LIMIT_DEFAULT = 50
+FINDING_WINDOW_DEFAULT_S = 5
 
 #: `scope` 指向哪张表。`relay` 不在这里也不在 `EXECUTABLE_SCOPES`：批上没有位置身份，判它要查库。
 TARGET_MODELS = {"site": Site, "gateway": Gateway}
@@ -188,6 +192,67 @@ def state_payload(session: Session, settings: Settings, plugin_id: str, runtime:
     if session.get(PluginState, plugin_id) is None:
         raise not_found("plugin_state", plugin_id)
     return view_of(session, settings, row, runtime)
+
+
+def findings_payload(
+    session: Session,
+    plugin_id: str,
+    *,
+    site_id: int,
+    seconds: int = FINDING_WINDOW_DEFAULT_S,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    registry_row(session, plugin_id)
+    if session.get(Site, site_id) is None:
+        raise not_found("site", site_id)
+    capped = row_limit(FINDING_LIMIT_DEFAULT if limit is None else limit)
+    since = utcnow() - timedelta(seconds=seconds)
+    rows = list(
+        session.execute(
+            select(PluginFinding)
+            .where(
+                PluginFinding.plugin_id == plugin_id,
+                PluginFinding.site_id == site_id,
+                PluginFinding.ts >= since,
+            )
+            .order_by(PluginFinding.ts.desc(), PluginFinding.finding_id.desc())
+            .limit(capped)
+        )
+        .scalars()
+        .all()
+    )
+    findings = []
+    for row in rows:
+        try:
+            evidence = json.loads(row.evidence_json) if row.evidence_json is not None else None
+            evidence_error = None
+        except (TypeError, ValueError):
+            evidence = None
+            evidence_error = "malformed_json"
+        findings.append({
+            "finding_id": row.finding_id,
+            "ts": iso(row.ts),
+            "site_id": row.site_id,
+            "gateway_id": row.gateway_id,
+            "node_id": row.node_id,
+            "slot": row.slot,
+            "plugin_id": row.plugin_id,
+            "producer": row.producer,
+            "kind": row.kind,
+            "metric": row.metric,
+            "value": row.value,
+            "threshold": row.threshold,
+            "source": row.source,
+            "evidence": evidence,
+            "evidence_error": evidence_error,
+        })
+    return {
+        "plugin_id": plugin_id,
+        "site_id": site_id,
+        "seconds": seconds,
+        "limit": capped,
+        "findings": findings,
+    }
 
 
 def enable_plugin(session: Session, plugin_id: str) -> tuple[PluginRegistry, bool]:

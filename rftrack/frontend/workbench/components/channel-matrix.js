@@ -109,6 +109,7 @@ export function create(rt, deps) {
                     ],
                     {
                       class: ["clickable", linked === slot ? "is-linked" : null],
+                      "data-slot": slot,
                       onClick: () => deps.actions.linkChannel(slot),
                       title: "设为当前联动频道",
                     }
@@ -177,6 +178,7 @@ export function create(rt, deps) {
                 ],
                 {
                   class: ["clickable", linked === slot ? "is-linked" : null],
+                  "data-slot": slot,
                   onClick: () => deps.actions.linkChannel(slot),
                   title: "设为当前联动频道",
                 }

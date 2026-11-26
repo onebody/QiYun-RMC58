@@ -604,7 +604,7 @@ class PluginRuntime:
                 for batch in window:
                     try:
                         findings = run.instance.feed(batch, config)
-                    except Exception as exc:
+                    except (Exception, SystemExit) as exc:
                         failed += 1
                         self._note_error(run, exc)
                         crashed = True
@@ -774,7 +774,7 @@ class PluginRuntime:
         else:
             self._failing.pop(run.plugin_id, None)
 
-    def _note_error(self, run: _Run, exc: Exception) -> None:
+    def _note_error(self, run: _Run, exc: BaseException) -> None:
         self.last_error = f"{type(exc).__name__}: {exc}"
         run.last_error = self.last_error
         self.log.warning("plugin %s failed: %s", run.plugin_id, exc)

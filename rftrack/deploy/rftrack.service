@@ -16,6 +16,7 @@ User=rftrack
 Group=rftrack
 WorkingDirectory=/opt/rftrack/repo/rftrack/backend
 EnvironmentFile=/opt/rftrack/rftrack.env
+Environment=RFTRACK_PLUGIN_DIR=/opt/rftrack/data/plugins
 ExecStart=/opt/rftrack/venv/bin/python serve.py
 Restart=on-failure
 RestartSec=3

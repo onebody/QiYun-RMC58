@@ -474,6 +474,60 @@ main {
 /* Lap timer page */
 main.shared { padding-top: 0; }
 .tile.crossing { outline: 2px solid var(--good); outline-offset: 1px; }
+
+/* === 干扰信号标记（Interference plugin） === */
+.tile.interf {
+  outline: 2px solid var(--critical);
+  outline-offset: -1px;
+  animation: interf-pulse 1.6s ease-in-out infinite;
+}
+@keyframes interf-pulse {
+  0%, 100% { outline-color: var(--critical); }
+  50%      { outline-color: var(--warning); }
+}
+.interf-marker {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 4px;
+  background: var(--critical);
+  color: #fff;
+  font-weight: 700;
+  cursor: help;
+  z-index: 2;
+  box-shadow: 0 0 6px var(--critical);
+  transition: transform 0.12s ease;
+}
+.interf-marker.level-warn    { background: var(--warning); box-shadow: 0 0 6px var(--warning); }
+.interf-marker.level-info    { background: var(--accent);  box-shadow: 0 0 6px var(--accent); }
+.interf-marker.level-critical { background: var(--critical); box-shadow: 0 0 8px var(--critical); animation: interf-pulse 1.4s ease-in-out infinite; }
+.interf-marker:hover { transform: scale(1.25); z-index: 3; }
+.interf-marker::after {
+  /* 气泡 tooltip */
+  content: attr(title);
+  position: absolute;
+  left: 22px;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 10;
+}
+.interf-marker:hover::after { opacity: 1; transform: translateX(0); }
 .timer-bar { position: relative; overflow: visible; height: 8px; }
 .timer-bar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; }
 .timer-bar .mark.enter { background: var(--good); }

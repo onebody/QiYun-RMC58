@@ -144,7 +144,16 @@ bool ws_parse_url(const char *url, char *host, size_t host_cap, uint16_t *port, 
         *why = "wss_unsupported";
         return false;
     }
-    if (!strncmp(url, "ws://", 5)) rest = url + 5;
+    if (!strncmp(url, "ws://", 5)) {
+        rest = url + 5;
+    } else {
+        const char *scheme = strstr(url, "://");
+        const char *first_slash = strchr(url, '/');
+        if (scheme && (!first_slash || scheme < first_slash)) {
+            *why = "scheme";
+            return false;
+        }
+    }
     const char *slash = strchr(rest, '/');
     size_t authority = slash ? (size_t)(slash - rest) : strlen(rest);
     const char *colon = memchr(rest, ':', authority);

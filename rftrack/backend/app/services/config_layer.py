@@ -200,11 +200,11 @@ KEYS: tuple[KeySpec, ...] = (
         # 成员键在校验层拦（`_validate_alert_defaults`）——键拼错了读者只会按"没设"处理，
         # 那种失效不能静默。
     ),
-    # --- S7：三支内置规则插件的判据（执行者＝`app/plugins/*.py`）-----------------
-    # 这四条的边界都写在这里而不是散在插件里：插件只从 `config` 读生效值，代码里不留任何
+    # --- S7：规则插件判据 -------------------------------------------------------
+    # 这些键的边界都写在这里而不是散在插件里：插件只从 `config` 读生效值，代码里不留任何
     # 阈值字面量兜底（配错应该表现为"它不说话了"，不是"它悄悄按代码那个数说话了"）。
-    # `anomaly_rise_db` 是**相对**抬升量，`threshold_db` 是**绝对**电平：两支插件读的键不同，
-    # 说的也不是同一件事，这是它们能共存的前提。
+    # `anomaly_rise_db` / `interference_threshold_db` 是**相对**抬升量，`threshold_db` 是
+    # **绝对**电平：插件读的键不同，说的也不是同一件事，这是它们能共存的前提。
     KeySpec(
         "anomaly_rise_db",
         "float",
@@ -213,6 +213,23 @@ KEYS: tuple[KeySpec, ...] = (
         maximum=60,
         default=10,
         unit="dB",
+    ),
+    KeySpec(
+        "interference_threshold_db",
+        "float",
+        SITABLE,
+        minimum=1,
+        maximum=60,
+        default=30,
+        unit="dB",
+    ),
+    KeySpec(
+        "min_span_slots",
+        "int",
+        SITABLE,
+        minimum=1,
+        maximum_from_settings="slots_per_node",
+        default=2,
     ),
     KeySpec(
         "interference_min_nodes",
