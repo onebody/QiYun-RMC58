@@ -8,14 +8,14 @@ import test from "node:test";
 
 import * as registry from "../registry.js";
 
-test("十个组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
+test("组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
   assert.deepEqual(registry.COMPONENTS.map((entry) => entry.id), [
     "channel-matrix", "channel-detail", "combined-spectrum", "rssi-trend", "signal-events", "node-status", "site-tree",
-    "channel-activity-heatmap", "target-inspector", "alert-feed",
+    "channel-activity-heatmap", "target-inspector", "alert-feed", "channel-cards",
   ]);
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "live").map((entry) => entry.id),
-    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events"]
+    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events", "channel-cards"]
   );
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "api").map((entry) => entry.id),

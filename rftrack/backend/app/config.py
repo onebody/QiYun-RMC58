@@ -176,6 +176,9 @@ class Settings:
     #: 关掉是合法部署形态（也是 S7 的回滚位——`RFTRACK_PLUGINS_ENABLED=0` 之后采集链路与插件
     #: 上线前一模一样，不需要谁去挨个停用注册表里的行），健康检查照实说没启用、不算故障。
     plugins_enabled: bool = True
+    #: 第三方插件包目录（跨三个宿主共享）。默认指向 workspace/widscan_plugins/，
+    #: 可 env 覆盖 `RFTRACK_PLUGIN_DIR=`（空串=用默认值）。
+    plugin_dir: Path | None = None
     # --- S8：告警规则引擎（`services/alerts.py`）-------------------------------
     #: 告警规则引擎的总开关。默认开：S8 交付的就是"启用了规则，判定自己长成告警候选"。
     #: 关掉是合法部署形态（只要判定不要告警，回滚位与 `plugins_enabled` 同构），健康检查
@@ -314,6 +317,7 @@ class Settings:
             plugins_enabled=_bool(
                 source.get("RFTRACK_PLUGINS_ENABLED", "1"), "RFTRACK_PLUGINS_ENABLED"
             ),
+            plugin_dir=_optional_path(source.get("RFTRACK_PLUGIN_DIR")),
             alert_engine_enabled=_bool(
                 source.get("RFTRACK_ALERT_ENGINE_ENABLED", "1"), "RFTRACK_ALERT_ENGINE_ENABLED"
             ),

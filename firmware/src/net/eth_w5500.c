@@ -120,6 +120,47 @@ static esp_err_t rx_buf_read(void *data, uint16_t offset, size_t n) {
 static volatile bool s_connected;
 static volatile bool s_server_started;
 
+/* GPIO self-test: drive MOSI high/low and read it back as input.
+ * Pass means our output path works; if it fails the issue is in bit-bang SPI
+ * itself (pull-up/pull-down config or direction regs). If it passes but SPI
+ * VERSION still reads 0xff, the wiring is wrong (MOSI/MISO swapped, CS not
+ * reaching the W5500, or RST never released). */
+static void gpio_self_test(void) {
+    gpio_num_t m = ETH_PIN_MOSI, cs = ETH_PIN_CS, mi = ETH_PIN_MISO, sclk = ETH_PIN_SCLK;
+    /* Configure all four SPI pins as simple GPIOs first — bb_spi_init will
+     * redo this with the same direction bits, so we don't need to preserve. */
+    gpio_config_t out_cfg = {
+        .pin_bit_mask = (1ULL << m) | (1ULL << cs) | (1ULL << sclk),
+        .mode = GPIO_MODE_OUTPUT };
+    gpio_config(&out_cfg);
+    gpio_set_level(cs, 1);    /* CS high = deselect W5500 */
+    gpio_set_level(sclk, 0);  /* SCLK idle low (SPI Mode 0) */
+
+    gpio_config_t in_cfg = {
+        .pin_bit_mask = (1ULL << mi),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE };
+    gpio_config(&in_cfg);
+
+    /* Now test — drive MOSI high, switch to input, read back */
+    gpio_set_level(m, 1); vTaskDelay(pdMS_TO_TICKS(1));
+    gpio_config(&in_cfg);
+    int mosi_read = gpio_get_level(m);
+    link_printf("[gpio_test] MOSI=1 read back = %s\n", mosi_read ? "1 (ok)" : "0 (FAIL — output path broken!)");
+
+    gpio_config(&out_cfg);
+    gpio_set_level(m, 0); vTaskDelay(pdMS_TO_TICKS(1));
+    gpio_config(&in_cfg);
+    mosi_read = gpio_get_level(m);
+    link_printf("[gpio_test] MOSI=0 read back = %s\n", mosi_read ? "1 (FAIL — stuck high!)" : "0 (ok)");
+
+    int miso = gpio_get_level(mi);
+    link_printf("[gpio_test] MISO baseline (CS high) = %s\n", miso ? "1 (pulled up)" : "0 (someone drives low — CS may be floating!)");
+
+    /* Restore MOSI output so bb_spi_init's config doesn't clash */
+    gpio_config(&out_cfg);
+}
+
 static esp_err_t reset_w5500(void) {
     gpio_config_t cfg = { .pin_bit_mask = (1ULL << ETH_PIN_RST), .mode = GPIO_MODE_OUTPUT };
     ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "gpio RST");
@@ -186,6 +227,9 @@ esp_err_t eth_init(void) {
     link_printf("[eth_w5500] reset W5500 RST=%d\n", ETH_PIN_RST);
     ESP_RETURN_ON_ERROR(reset_w5500(), TAG, "reset");
     link_printf("[eth_w5500] bb_spi_init SCLK=%d MOSI=%d MISO=%d CS=%d\n", ETH_PIN_SCLK, ETH_PIN_MOSI, ETH_PIN_MISO, ETH_PIN_CS);
+    /* Quick GPIO self-test before bit-bang SPI: validates that we can drive
+     * MOSI high/low and read MISO's pull-up baseline. */
+    gpio_self_test();
     ESP_RETURN_ON_ERROR(bb_spi_init(ETH_PIN_SCLK, ETH_PIN_MOSI, ETH_PIN_MISO, ETH_PIN_CS), TAG, "bb_spi");
     /* Probe W5500 — read VERSION register (0x0020), expect 0x04. */
     uint8_t ver = 0;

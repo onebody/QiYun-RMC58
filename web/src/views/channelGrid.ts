@@ -7,6 +7,7 @@ import { channelColor, el, prepare, theme } from "../util/canvas";
 import { channelsCommand } from "../model/channelPlan";
 import { t as tr } from "../i18n";
 import { ChannelPlanDialog } from "./channelPlanDialog";
+import { detectInterference, type InterferenceResult } from "../interference";
 
 interface Tile {
   root: HTMLDivElement;
@@ -20,6 +21,10 @@ interface Tile {
   badges: HTMLDivElement;
   spark: HTMLCanvasElement;
   toggle: HTMLInputElement;
+  /** 干扰悬浮标记：tile 右上角的小⚠ icon + tooltip */
+  marker: HTMLSpanElement;
+  /** 上次检测结果缓存（避免每帧换 DOM） */
+  _lastInterf: InterferenceResult | null;
 }
 
 // masked: spurs are masked (METRICS FULL); in RSSI/SNR mode they are only flagged.
@@ -87,6 +92,9 @@ export class ChannelGrid implements View {
         const mask = toggle.checked ? st.enabled | (1 << c.id) : st.enabled & ~(1 << c.id);
         void this.setMask(mask);
       };
+      const marker = el("span", { class: "interf-marker" });
+      marker.style.display = "none";
+      marker.setAttribute("aria-hidden", "true");
       const t: Tile = {
         root: el("div", { class: "tile" }),
         key,
@@ -99,10 +107,13 @@ export class ChannelGrid implements View {
         badges: el("div", { class: "badges" }),
         spark: el("canvas", { class: "spark" }),
         toggle,
+        marker,
+        _lastInterf: null,
       };
       t.root.append(
         el("div", { class: "name" }, key, name),
         el("label", { class: "switch" }, toggle),
+        t.marker,
         t.freq,
         t.pilot,
         t.big,
@@ -142,6 +153,7 @@ export class ChannelGrid implements View {
             });
     const now = performance.now();
     const t = theme();
+    const interfMap = detectInterference(store);
     p.channels.forEach((c, id) => {
       const tile = this.tiles[id];
       const cs = store.channels[id];
@@ -195,6 +207,18 @@ export class ChannelGrid implements View {
       tile.badges.replaceChildren(
         ...badgesFor(m.flags, stale, m.peak !== null).map(([txt, cls]) => el("span", { class: `badge ${cls}` }, tr(txt))),
       );
+      // === interference marker ===
+      tile.root.style.position = "relative";
+      const interf = interfMap.get(id);
+      tile.root.classList.toggle("interf", !!interf);
+      if (interf) {
+        tile.marker.style.display = "inline";
+        tile.marker.className = `interf-marker level-${interf.level}`;
+        tile.marker.textContent = "⚠";
+        tile.marker.title = `Interference: ${interf.reasons.join(" · ")}`;
+      } else {
+        tile.marker.style.display = "none";
+      }
       // Sparkline: last 10 s of smoothed RSSI against the channel's floor.
       const s = prepare(tile.spark);
       const lo = floor - 5;

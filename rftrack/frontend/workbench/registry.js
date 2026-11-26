@@ -125,6 +125,16 @@ export const COMPONENTS = [
     needs: ["hierarchy"],
     links: "node",
   },
+  {
+    id: "channel-cards",
+    name: "频道卡片",
+    summary: "每档一张卡片：大字 RSSI、频率、SNR/底噪/偏移/OBW 元信息、进度条、sparkline 小波形",
+    size: { w: 6, h: 4 },
+    min: { w: 4, h: 3 },
+    source: "live",
+    needs: ["live"],
+    links: "channel",
+  },
 ];
 
 /**

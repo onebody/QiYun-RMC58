@@ -14,7 +14,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RF Track 工作台</title>
-<link rel="stylesheet" href="./styles.css?v=20261029">
+<link rel="stylesheet" href="./styles.css?v=20261126e">
 </head>
 <body>
 <div id="app">
@@ -43,7 +43,7 @@
   };
 
   function bootModule() {
-    import("./app.js?v=20261029")
+    import("./app.js?v=20261126e")
       .then((mod) => mod.mount(document.getElementById("app")))
       .catch((error) => {
         document.documentElement.dataset.bootError = "app";

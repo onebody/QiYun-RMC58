@@ -1,0 +1,20 @@
+# WIDSCAN58 单机 Web UI 编排。
+# 纯静态前端 + 可选 WebSocket 串口桥。后端（真实 ESP32 / 模拟器）不在此容器里。
+name: widscan58-web
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: widscan58-web:local
+    container_name: widscan58-web
+    ports:
+      - "${WIDSCAN_PORT:-5199}:5199"
+    environment:
+      WIDSCAN_PORT: 5199
+      WIDSCAN_HOST: 0.0.0.0
+    # 真实设备场景：挂宿主机 USB 串口进容器
+    # devices:
+    #   - /dev/widscan58:/dev/widscan58
+    restart: unless-stopped

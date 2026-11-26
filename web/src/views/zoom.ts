@@ -5,6 +5,7 @@ import { CHF } from "../proto/frames";
 import { t as tr } from "../i18n";
 import { axes, channelColor, drawGrid, el, prepare, theme } from "../util/canvas";
 import { composite } from "./panorama";
+import { detectInterference } from "../interference";
 
 export class Zoom implements View {
   el: HTMLElement;
@@ -114,6 +115,10 @@ export class Zoom implements View {
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText("dBFS/bin · x: offset from nominal, MHz", 2, 1);
+    // interference overlay: draw early so metrics (vlines, brackets) stay on top
+    const interfMap = detectInterference(app.store);
+    const interf = interfMap.get(id);
+    if (interf) drawInterferenceOverlay(ctx, a, ch.khz, interf);
     if (!m) return;
     const floorBin = app.store.floorByLo.get(app.store.channels[id].loKhz);
     if (floorBin !== undefined) {
@@ -170,4 +175,62 @@ export class Zoom implements View {
       }),
     );
   }
+}
+
+/** 在 zoom canvas 上绘制干扰 overlay：红色半透明频带 + ⚠ 标签 + vertical line。*/
+function drawInterferenceOverlay(
+  ctx: CanvasRenderingContext2D,
+  a: { left: number; right: number; top: number; bottom: number; sx: (khz: number) => number; sy: (db: number) => number },
+  nominalKhz: number,
+  interf: { level: "info" | "warn" | "critical"; reasons: string[] },
+) {
+  // 用 channel 附近 ±2 MHz 作为"可疑"频带高亮
+  const bandLo = nominalKhz - 2_000;
+  const bandHi = nominalKhz + 2_000;
+  const xL = a.sx(bandLo);
+  const xR = a.sx(bandHi);
+
+  const palette = {
+    info: "#3987e5",
+    warn: "#fab219",
+    critical: "#d03b3b",
+  }[interf.level];
+
+  // 1) 半透明红色频带
+  ctx.save();
+  ctx.fillStyle = palette;
+  ctx.globalAlpha = 0.18;
+  ctx.fillRect(xL, a.top, xR - xL, a.bottom - a.top);
+  ctx.restore();
+
+  // 2) 边界竖线（虚线）
+  ctx.save();
+  ctx.strokeStyle = palette;
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1;
+  for (const x of [xL, xR]) {
+    ctx.beginPath();
+    ctx.moveTo(x, a.top);
+    ctx.lineTo(x, a.bottom);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3) 顶部 ⚠ 标签
+  const label = `⚠ Interference (${interf.reasons.length})`;
+  ctx.save();
+  ctx.font = "bold 11px system-ui";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  const metrics = ctx.measureText(label);
+  const padX = 6, padY = 3;
+  const bx = a.right - metrics.width - padX * 2 - 4;
+  const by = a.top + 2;
+  ctx.fillStyle = palette;
+  ctx.globalAlpha = 0.9;
+  ctx.fillRect(bx, by, metrics.width + padX * 2, 14);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#fff";
+  ctx.fillText(label, bx + padX, by + padY - 1);
+  ctx.restore();
 }

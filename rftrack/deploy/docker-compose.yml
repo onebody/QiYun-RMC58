@@ -5,7 +5,7 @@ name: rftrack
 services:
   backend:
     build:
-      context: ../..
+      context: ../../..
       dockerfile: rftrack/deploy/Dockerfile
     image: rftrack-backend
     ports:

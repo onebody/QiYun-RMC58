@@ -18,6 +18,7 @@ import { ChannelGrid } from "./views/channelGrid";
 import { Panorama } from "./views/panorama";
 import { Zoom } from "./views/zoom";
 import { History } from "./views/history";
+import { installFloatMode } from "./floatWindows";
 import { Telemetry, Console } from "./views/debug";
 import { Controls } from "./views/controls";
 import { RawIqView } from "./views/rawiq";
@@ -193,6 +194,7 @@ const powerMain = el(
 );
 const sharedMain = el("main", { class: "shared" }, addView("both", new Console(app, sessionRow), 200));
 document.getElementById("app")!.append(header, banner, monitorMain, timerMain, powerMain, sharedMain);
+installFloatMode();
 
 // ---- Pages and device protocol ---------------------------------------------------
 // Firmware without the PROTOCOL command is always in monitor mode.

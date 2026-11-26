@@ -59,6 +59,34 @@ from .services.replay import ReplayRunner
 from .services.retention import RetentionRunner
 from .services.targets import TargetEngine
 from .services.ws_bridge import BridgeHub, WebsocketFactory
+# 顶层 plugin_host：在 backend 目录下找 _bootstrap_plugin_host，把 workspace 根插进 sys.path
+import sys as _sys
+from pathlib import Path as _Path
+_bootstrap = _Path(__file__).resolve().parent.parent / "_bootstrap_plugin_host.py"
+if _bootstrap.is_file():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("_bootstrap_plugin_host", _bootstrap)
+    _mod = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_mod)
+    _mod.ensure_plugin_host_on_path()
+    _plugin_host_default_dir = _mod.default_plugin_dir()
+else:
+    _plugin_host_default_dir = _Path(__file__).resolve().parents[3] / "widscan_plugins"
+from plugin_host import PluginManager, HookSlots, router as ext_plugin_router
+from .plugins import IMPLEMENTATIONS
+
+
+class WorkbenchStaticFiles(StaticFiles):
+    """工作台是无构建的 ES 模块，浏览器会按 Last-Modified 做启发式缓存。
+
+    只给入口 `app.js?v=…` 改版本号时，它 import 的 `context.js` 等仍是老 URL，浏览器可能
+    直接拿缓存里的旧模块，页面于是报 "xxx is not a function" 这种假故障（直连接收机那轮
+    就踩过）。这里统一让浏览器回源校验：未改动仍是 304，代价只有一次条件请求。
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def mount_workbench(app: FastAPI, settings: Settings) -> dict:
@@ -76,7 +104,7 @@ def mount_workbench(app: FastAPI, settings: Settings) -> dict:
     if not index:
         return {"mounted": False, "reason": "no_index_html", "dir": str(directory), "index": False}
     app.mount(
-        "/workbench", StaticFiles(directory=str(Path(directory)), html=True), name="workbench"
+        "/workbench", WorkbenchStaticFiles(directory=str(Path(directory)), html=True), name="workbench"
     )
     return {"mounted": True, "reason": None, "dir": str(directory), "index": True}
 
@@ -140,6 +168,18 @@ def create_app(
     target_engine = TargetEngine(db, settings)
     #: 回放：唯一一条"没有板子也能把采集整条链跑通"的数据源，来源一律 `mock`（见 replay.py）。
     replay = ReplayRunner(db, settings, capture)
+    #: 第三方插件管理器 — 跨宿主共享 PluginManager，HookSlots 告诉它 enable/disable 时
+    #: 宿主要做什么：RulePlugin → 注入 IMPLEMENTATIONS dict；toggle 之后 → 通知 PluginRuntime.refresh()。
+    #: 插件目录默认共享 workspace/widscan_plugins/（三个宿主同一目录），可 env 覆盖 RFTRACK_PLUGIN_DIR。
+    plugin_dir = Path(settings.plugin_dir) if settings.plugin_dir else _plugin_host_default_dir
+    plugin_manager = PluginManager(
+        plugin_dir,
+        hooks=HookSlots(
+            rule_enable=lambda pid, factory, extra: IMPLEMENTATIONS.__setitem__(pid, factory),
+            rule_disable=lambda pid: IMPLEMENTATIONS.pop(pid, None),
+            after_toggle=lambda pid, enabled: plugin_runtime.refresh(),
+        ),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -150,6 +190,9 @@ def create_app(
         if db.has_table("plugin_registry"):
             with db.scope() as session:
                 registry.sync(session)
+        # 第三方插件管理器 bootstrap —— 扫目录、load、恢复上次启用的。它要在 plugin_runtime
+        # start() 之前完成，这样第一次 runtime.refresh() 就能看见第三方 RulePlugin。
+        plugin_manager.bootstrap()
         await dialer.start()
         await retention.start()
         await capture.start()
@@ -175,6 +218,7 @@ def create_app(
         await target_engine.stop()
         await alert_engine.stop()
         await plugin_runtime.stop()
+        plugin_manager.shutdown()
         await replay.stop()
         await capture.stop()
         await retention.stop()
@@ -196,6 +240,7 @@ def create_app(
     app.state.targets = target_engine
     app.state.replay = replay
     app.state.live = live
+    app.state.plugin_manager = plugin_manager
     app.state.head_revision = migrate.head_revision()
     #: 结构自检的结果留空，由第一次"版本号说没问题"的健康检查去填（见 routers/health.py）。
     app.state.schema_gaps = None
@@ -221,4 +266,5 @@ def create_app(
     app.include_router(alert_routes.router)
     app.include_router(target_routes.router)
     app.include_router(archive.router)
+    app.include_router(ext_plugin_router)
     return app

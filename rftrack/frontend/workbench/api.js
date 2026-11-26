@@ -194,5 +194,30 @@ export function createApi(options = {}) {
       send("PUT", `/api/layouts/${layoutId}/widgets/${instanceId}`, payload),
     deleteWidget: (layoutId, instanceId) =>
       send("DELETE", `/api/layouts/${layoutId}/widgets/${instanceId}`),
+
+    // --- 第三方插件管理（plugin_host.HookSlots + 跨宿主通用 REST router）---
+    plugins: () => get("/api/v1/ext/plugins"),
+    pluginDetail: (pluginId) => get(`/api/v1/ext/plugins/${pluginId}`),
+    pluginFiles: (pluginId, { depth = 3 } = {}) => get(`/api/v1/ext/plugins/${pluginId}/files${query_string({ depth: depth || undefined })}`),
+    pluginStats: (pluginId) => get(`/api/v1/ext/plugins/${pluginId}/stats`),
+    installPlugin: (sourcePath) => send("POST", "/api/v1/ext/plugins/install", { source_path: sourcePath }),
+    /** 安装 zip 包：multipart FormData，file 字段传 File 对象；force 覆盖已存在插件。 */
+    installZipPlugin: async (file, { force = false } = {}) => {
+      const body = new FormData();
+      body.append("file", file);
+      if (force) body.append("force", "true");
+      const url = `${base}/api/v1/ext/plugins/install${query_string({ force: force || undefined })}`;
+      const response = await fetchImpl(url, { method: "POST", body });
+      const status = response.status;
+      let payload = null;
+      try { payload = await response.json(); } catch { payload = null; }
+      if (!response.ok) throw new ApiError({ ...normalize({ status, body: payload, path: "/api/v1/ext/plugins/install", method: "POST" }) });
+      return payload;
+    },
+    uninstallPlugin: (pluginId, { force = false } = {}) =>
+      send("DELETE", `/api/v1/ext/plugins/${pluginId}${query_string({ force: force || undefined })}`),
+    enablePlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/enable`, {}),
+    disablePlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/disable`, {}),
+    reloadPlugin: (pluginId) => send("POST", `/api/v1/ext/plugins/${pluginId}/reload`, {}),
   };
 }
