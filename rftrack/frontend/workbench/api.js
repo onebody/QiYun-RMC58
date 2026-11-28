@@ -159,7 +159,13 @@ export function createApi(options = {}) {
      * 与别的写端点不同——**它不落库**，而且板子拒绝（`ERR …`）是 200 带 `ok:false`，
      * 不是 HTTP 错误：页面要把板子的原话画出来，而不是当成"请求失败"。
      */
-    nodeCommand: (nodeId, command) => send("POST", `/api/nodes/${nodeId}/command`, { command }),
+    nodeCommand: (nodeId, command, options = {}) =>
+      send("POST", `/api/nodes/${nodeId}/command`, { command, ...options }),
+    nodeKernel: (nodeId, site) => get(`/api/nodes/${nodeId}/kernel`, { site }),
+    acquireNodeLease: (nodeId, site, payload) =>
+      send("POST", `/api/nodes/${nodeId}/kernel/lease`, payload, { site }),
+    releaseNodeLease: (nodeId, site, leaseId) =>
+      send("DELETE", `/api/nodes/${nodeId}/kernel/lease/${encodeURIComponent(leaseId)}`, undefined, { site }),
 
     /** 建库三步（S2 的写侧本来就有，这里补上调用口）：不成功就把 reason 交给页面说人话。 */
     createSite: (payload) => send("POST", "/api/sites", payload),
@@ -167,6 +173,17 @@ export function createApi(options = {}) {
     createGateway: (payload) => send("POST", "/api/gateways", payload),
     /** 接入机先探再录：probe 不成功时 201 照样能建，但探的结果必须显示出来。 */
     probeGateway: (gatewayId) => send("POST", `/api/gateways/${gatewayId}/probe`, {}),
+
+    /** 「连接节点」向导：端点表**现取**（后端不缓存），连接/断开都是真改链路，不是改个显示态。
+     *  `allow_stops_rh` 只对会停 RotorHazard 的介质（`uart-pl011`）有意义：不带它后端回 409
+     *  `stops_rh_unconfirmed`，而且是在开上游**之前**判——所以被拒时串口一次都没被动过。
+     *  DELETE 用查询串传 `ep`（后端是 `Query`），body 留 undefined：带了空 body 反而会被
+     *  当成 JSON 请求体解析。`ep` 里有 `:` 与 `/`，编码交给 `URLSearchParams`，别自己拼。 */
+    gatewayLinks: (gatewayId) => get(`/api/gateways/${gatewayId}/links`),
+    connectLink: (gatewayId, ep, allowStopsRh = false) =>
+      send("POST", `/api/gateways/${gatewayId}/links`, { ep, allow_stops_rh: !!allowStopsRh }),
+    disconnectLink: (gatewayId, ep) =>
+      send("DELETE", `/api/gateways/${gatewayId}/links`, undefined, { ep }),
 
     /** 摘要桶（S6）：参数名与端点一致，`slot: 0` 不许被当成"没给"。 */
     samplesSummary: (params = {}) => get("/api/samples/summary", params),

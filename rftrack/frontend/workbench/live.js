@@ -1,5 +1,5 @@
 /**
- * 实时数据层：**整页一条 `/ws/live?site=` 连接**，四个接真实数的组件读同一份内存视图。
+ * 实时数据层：**整页一条 `/ws/live?site=` 连接**，六个接真实数的组件读同一份内存视图。
  *
  * 为什么是一页一条而不是每格一条：扇出按场地分桶，同一页开四条连接就是同一个桶里坐四位
  * 订阅者——服务端队列（`live_queue_limit`）按订阅者算，多出来的三条不增加信息，只会把
@@ -78,6 +78,7 @@ export function createLive(options = {}) {
     timers = globalThis,
     now = () => Date.now(),
     staleAfterS = 15,
+    telemetryStaleAfterS = 3,
     nodeCap = NODE_CAP,
     eventCap = EVENT_CAP,
     steps = RECONNECT_STEPS_MS,
@@ -100,6 +101,11 @@ export function createLive(options = {}) {
     crossSite: 0,
     lastFrameAt: null,
     lastEventAt: null,
+    lastSpectrumAt: null,
+    lastTelemetryAt: null,
+    /** 合并过的频谱帧条数（含快照补发的那几段）：诊断用，不是窗口大小。 */
+    spectra: 0,
+    telemetry: 0,
     nodes: new Map(),
     feed: [],
   };
@@ -124,10 +130,9 @@ export function createLive(options = {}) {
     if (oldest) state.nodes.delete(oldest.node_id);
   }
 
-  /** 快照与增量走同一条合并路：`channels` 按档位合并，每档留自己的时刻。 */
-  function mergeSamples(frame) {
+  /** 建行/续行的唯一一条路：samples 与 spectrum 共用，免得两处各记一半元数据。 */
+  function ensureNode(frame) {
     const nodeId = frame.node_id;
-    if (nodeId === null || nodeId === undefined) return;
     let node = state.nodes.get(nodeId);
     if (!node) {
       if (state.nodes.size >= nodeCap) dropNode(nodeId);
@@ -146,6 +151,11 @@ export function createLive(options = {}) {
         ts: null,
         frames: 0,
         channels: new Map(),
+        spectra: new Map(),
+        spectraVersion: 0,
+        telemetry: null,
+        telemetryAt: null,
+        telemetryVersion: 0,
       };
       state.nodes.set(nodeId, node);
     }
@@ -155,6 +165,14 @@ export function createLive(options = {}) {
     node.transport_addr = frame.transport_addr ?? node.transport_addr;
     node.ep = frame.ep ?? node.ep;
     node.source = frame.source ?? node.source;
+    return node;
+  }
+
+  /** 快照与增量走同一条合并路：`channels` 按档位合并，每档留自己的时刻。 */
+  function mergeSamples(frame) {
+    const nodeId = frame.node_id;
+    if (nodeId === null || nodeId === undefined) return;
+    const node = ensureNode(frame);
     node.seq = frame.seq ?? node.seq;
     node.mode = frame.mode ?? node.mode;
     node.loKhz = frame.loKhz ?? node.loKhz;
@@ -167,6 +185,57 @@ export function createLive(options = {}) {
     }
     state.frames += 1;
     state.lastFrameAt = node.ts ?? state.lastFrameAt;
+  }
+
+  /**
+   * 频谱帧：同一 (节点, LO) 只留最后一帧。
+   *
+   * 多段 LO 并存是拼接与瀑布的材料：只留最新一段等于把带宽裁成一段的宽度。
+   * 整帧没有 `db` 或没有 LO 的不建行、不覆盖：那是半帧，进任何一个画法都是编造。
+   */
+  function mergeSpectrum(frame) {
+    const nodeId = frame.node_id;
+    const lo = frame.loKhz;
+    if (
+      nodeId === null || nodeId === undefined ||
+      lo === undefined || lo === null ||
+      !Array.isArray(frame.db) || !frame.db.length
+    ) {
+      state.badFrames += 1;
+      return false;
+    }
+    const node = ensureNode(frame);
+    const at = toEpochMs(frame.ts) ?? now();
+    node.spectra.set(lo, {
+      seq: frame.seq ?? null,
+      loKhz: lo,
+      startOffHz: frame.startOffHz ?? 0,
+      binHz: frame.binHz ?? 0,
+      detector: frame.detector ?? null,
+      db: frame.db,
+      at,
+    });
+    node.spectraVersion += 1;
+    if (node.ts === null || at > node.ts) node.ts = at;
+    state.spectra += 1;
+    state.lastSpectrumAt = at;
+    return true;
+  }
+
+  function mergeTelemetry(frame) {
+    const nodeId = frame.node_id;
+    if (nodeId === null || nodeId === undefined) {
+      state.badFrames += 1;
+      return false;
+    }
+    const node = ensureNode(frame);
+    const at = toEpochMs(frame.ts) ?? now();
+    node.telemetry = { ...frame, at };
+    node.telemetryAt = at;
+    node.telemetryVersion += 1;
+    state.telemetry += 1;
+    state.lastTelemetryAt = at;
+    return true;
   }
 
   /**
@@ -199,6 +268,8 @@ export function createLive(options = {}) {
     seen.clear();
     state.feed = [];
     for (const frame of message.samples || []) mergeSamples(frame);
+    for (const frame of message.spectra || []) mergeSpectrum(frame);
+    for (const frame of message.telemetry || []) mergeTelemetry(frame);
     for (const frame of message.events || []) offerEvent(frame.event);
   }
 
@@ -250,6 +321,12 @@ export function createLive(options = {}) {
         break;
       case "samples":
         mergeSamples(message);
+        break;
+      case "spectrum":
+        mergeSpectrum(message);
+        break;
+      case "telemetry":
+        mergeTelemetry(message);
         break;
       case "event":
         offerEvent(message.event);
@@ -355,11 +432,15 @@ export function createLive(options = {}) {
       // 它们说的是"这一页一共发生过几次连接"，跟看的是哪个场地无关。
       state.frames = 0;
       state.events = 0;
+      state.spectra = 0;
+      state.telemetry = 0;
       state.unknownFrames = 0;
       state.badFrames = 0;
       state.crossSite = 0;
       state.lastFrameAt = null;
       state.lastEventAt = null;
+      state.lastSpectrumAt = null;
+      state.lastTelemetryAt = null;
     }
     touch();
     open();
@@ -415,6 +496,16 @@ export function createLive(options = {}) {
     if (!row || row.ts === null) return true;
     return now() - row.ts > staleAfterS * 1000;
   }
+
+  const telemetryOf = (nodeId) => {
+    const row = node(nodeId);
+    return row ? row.telemetry : null;
+  };
+
+  const telemetryStale = (row) => {
+    if (!row || row.telemetryAt === null) return true;
+    return now() - row.telemetryAt > telemetryStaleAfterS * 1000;
+  };
 
   /** 这一块板的读数距今几秒；没有读数回 `null` 而不是 0——"0 秒前"是一句假话。 */
   const ageS = (row) => (row && row.ts !== null ? Math.max(0, Math.round((now() - row.ts) / 1000)) : null);
@@ -472,9 +563,12 @@ export function createLive(options = {}) {
     close,
     backfill,
     node,
+    now,
     slotsOf,
     pointOf,
     stale,
+    telemetryOf,
+    telemetryStale,
     ageS,
     sources,
     statusLine,
@@ -489,6 +583,8 @@ export function createLive(options = {}) {
       nodes: state.nodes.size,
       events: state.feed.length,
       frames: state.frames,
+      spectra: state.spectra,
+      telemetry: state.telemetry,
       snapshots: state.snapshots,
       opened: state.opened,
       closed: state.closed,
@@ -497,9 +593,12 @@ export function createLive(options = {}) {
       bad_frames: state.badFrames,
       cross_site_rows: state.crossSite,
       last_frame_at: state.lastFrameAt,
+      last_spectrum_at: state.lastSpectrumAt,
+      last_telemetry_at: state.lastTelemetryAt,
       sources: sources(),
       line: statusLine(),
       stale_after_s: staleAfterS,
+      telemetry_stale_after_s: telemetryStaleAfterS,
       caps: { nodes: nodeCap, events: eventCap },
     }),
     handleText,

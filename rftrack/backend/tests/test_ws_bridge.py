@@ -19,11 +19,12 @@ import asyncio
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.services.ws_bridge import UpstreamClosed, resolve_link
+from app.services.ws_bridge import MANUAL_HOLD, Refused, UpstreamClosed, resolve_link
 
 EP = "serial:/dev/widscan58-1"
 HOME = "192.168.99.11"
@@ -561,7 +562,18 @@ def test_health_carries_the_bridge_section(db_path):
     health = rig.client.get("/api/health").json()
     # `observer_failures` 也在这一节里：采集钩子抛过几次、被桥吞了。这一节是 `/ws/bridge`
     # 自己的账，S6 之后它必须同时说清"透传正常但采集没收到"这种只对得上半边的情况。
-    assert health["bridge"] == {"sessions": [], "upstreams": 0, "observer_failures": 0}
+    assert health["bridge"] == {
+        "sessions": [],
+        "upstreams": 0,
+        "observer_failures": 0,
+        "suppressed": [],
+    }
+    # `suppressed` 不是摆设：**手动断开过、因此不再被自动收养**这件事必须在这里看得见，
+    # 否则"这块板怎么没数据"就只能靠人回想自己昨天点过什么。
+    rig.app.state.bridge.suppress((rig.gateway_id, EP))
+    after = rig.client.get("/api/health").json()["bridge"]
+    assert after["suppressed"] == [f"{rig.gateway_id}:{EP}"]
+    assert after["sessions"] == []
 
 
 # --- 没有页面的持有者（站点工作台的控制 API）----------------------------------
@@ -762,5 +774,77 @@ def test_an_upstream_that_dies_hands_back_a_clean_slot(db_path):
         assert await until(lambda: rig.sessions()[0]["fanned"] == 1)
         await hub.release(again)
         assert await until(lambda: fresh.closed is not None)
+
+    asyncio.run(scenario())
+
+
+# --- 手动断开（suppression）与强制交还 ----------------------------------------
+
+
+def test_acquire_is_refused_while_the_endpoint_is_suppressed(db_path):
+    """闸住的是"后台自动持有"那一路，理由词是 `manual_hold` 而不是 `busy`。
+
+    两个词的处置不同：`busy` 说的是"钥匙在别人手上、等一下或换一块板"，`manual_hold`
+    说的是"有人明确要求别再握它、要握得先显式重连"。混成一个词，页面上就没法分别说人话。
+    """
+    rig = make_rig(db_path)
+    hub = rig.app.state.bridge
+    key = (rig.gateway_id, EP)
+    hub.suppress(key)
+
+    async def scenario():
+        with pytest.raises(Refused) as caught:
+            await hub.acquire(api_link(rig))
+        assert caught.value.reason == MANUAL_HOLD
+
+    asyncio.run(scenario())
+    assert hub.suppressed_keys() == [key]
+    assert rig.factory.created == [], "被闸住就不许开上游"
+    assert hub.status()["suppressed"] == [f"{rig.gateway_id}:{EP}"]
+    hub.unsuppress(key)
+    assert hub.suppressed_keys() == []
+
+
+def test_a_page_still_opens_a_suppressed_endpoint(db_path):
+    """透传语义不变：suppression 只闸 `acquire`，不闸 `serve`。
+
+    手动断开管的是"后台别再自动握着这块板"；一个真人打开的页面是显式动作，拦它就等于
+    改了透传（`ws_bridge.py` 文件头那条口径）。
+    """
+    rig = make_rig(db_path)
+    rig.app.state.bridge.suppress((rig.gateway_id, EP))
+
+    async def scenario():
+        async with Page(rig.app, url_for(EP, rig.gateway_id)) as page:
+            await page.wait_accepted()
+            link = await rig.wait_upstreams()
+            link.push(b"\xaa")
+            assert await page.receive_bytes() == b"\xaa"
+
+    asyncio.run(scenario())
+
+
+def test_force_close_hands_the_board_back_even_with_a_page_and_a_holder(db_path):
+    """手动断开要的是"现在就把 tty 还回去"：不等最后一个使用者走。
+
+    桥靠上游断开释放串口并把 RotorHazard 起回来，所以这一次必须真关到上游——
+    `release` 在还有读者/持有者时是故意不关的，两者不是一回事。
+    """
+    rig = make_rig(db_path)
+    hub = rig.app.state.bridge
+
+    async def scenario():
+        async with Page(rig.app, url_for(EP, rig.gateway_id)) as page:
+            await page.wait_accepted()
+            upstream = await rig.wait_upstreams()
+            session = await hub.acquire(api_link(rig))
+            assert session.holders == 1
+            assert await hub.force_close((rig.gateway_id, EP)) is True
+            assert await page.wait_closed() == (1000, "manual_disconnect")
+            assert await until(lambda: upstream.closed is not None)
+            assert hub.session_for(rig.gateway_id, EP) is None
+            # 再关一次必须是 False：那已经不是这条会话，关下去就是关别人的连接
+            assert await hub.force_close((rig.gateway_id, EP)) is False
+            await hub.release(session)  # 认得出自己已被收摊：不抛、不误关
 
     asyncio.run(scenario())

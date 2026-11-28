@@ -121,4 +121,10 @@ async def command_node(
 
     `session` 在这里只当角色闸用：命令通路自己开库会话读节点行，不需要请求这一条。
     """
-    return await request.app.state.control.send(node_id, body.command)
+    return await request.app.state.node_kernel.send(
+        node_id,
+        body.command,
+        write=body.write,
+        lease_id=body.lease_id,
+        site_id=body.site,
+    )

@@ -29,15 +29,16 @@ function pointerResolves(file) {
   return existsSync(new URL(file, WORKBENCH)) || existsSync(new URL(file, ROOT));
 }
 
-test("十三个组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
+test("十五个组件按来源分两路：实时推送与 REST 拉取，没有第三路", () => {
   assert.deepEqual(registry.COMPONENTS.map((entry) => entry.id), [
     "channel-matrix", "channel-detail", "combined-spectrum", "rssi-trend", "signal-events", "node-status", "site-tree",
     "channel-activity-heatmap", "target-inspector", "alert-feed",
     "node-controls", "node-console", "node-rawiq",
+    "spectrum-view", "waterfall-view",
   ]);
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "live").map((entry) => entry.id),
-    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events"]
+    ["channel-matrix", "channel-detail", "combined-spectrum", "signal-events", "spectrum-view", "waterfall-view"]
   );
   assert.deepEqual(
     registry.COMPONENTS.filter((entry) => entry.source === "api").map((entry) => entry.id),
@@ -108,8 +109,11 @@ test("未上线条目必须写清理由与阶段，空着不写才是问题", ()
       assert.match(entry.stage, /^(S\d+|P0 阶段 \d+)$/, `${entry.id} 的阶段写法没人认得：页面会显示「计划 没人说的话」`);
     }
   }
-  const spectrum = registry.PLANNED.find((entry) => entry.id === "spectrum-view");
-  assert.match(spectrum.reason, /连续频谱/, "把离散频道当频谱是 §2.3 禁止的那件事，必须在数据里就说明白");
+  const liveIds = registry.COMPONENTS.map((entry) => entry.id);
+  assert.ok(liveIds.includes("spectrum-view") && liveIds.includes("waterfall-view"), "实时频谱/瀑布已上线，必须出现在 COMPONENTS");
+  const history = registry.PLANNED.find((entry) => entry.id === "spectrum-history");
+  assert.ok(history, "频谱历史还没做，PLANNED 里必须留着这一条");
+  assert.match(history.reason, /\/api\/spectrum/);
 });
 
 test("每条声明都归一个工作区：site 与 single-node 两种话不能混", () => {
@@ -157,7 +161,7 @@ test("声明里的指针要还能对上真实出处：行号指针一律算过�
 test("写了阶段的条目，那个阶段在 P0 计划里确实存在", () => {
   const plan = readFileSync(new URL("docs/superpowers/plans/2026-11-03-widscan58-p0-stage1-audit.md", ROOT), "utf8");
   const staged = registry.PLANNED.filter((entry) => /^P0 阶段 \d+$/.test(entry.stage || ""));
-  assert.ok(staged.length >= 2, "频谱与瀑布图按 #6/#7 已排进 P0，不该还写成没有阶段");
+  assert.ok(staged.length >= 1, "频谱历史按 #6/#7 已排进 P0，不该还写成没有阶段");
   for (const entry of staged) {
     const number = /(\d+)$/.exec(entry.stage)[1];
     assert.ok(plan.includes(`### 阶段 ${number} —`), `${entry.id} 说排进 ${entry.stage}，计划里没有这一节`);
@@ -168,7 +172,8 @@ test("component() 认不到就回 null，而不是抛错——坏布局要能降
   assert.equal(registry.component("nope"), null);
   assert.ok(registry.component("channel-matrix"));
   assert.equal(registry.KNOWN_IDS.has("site-tree"), true);
-  assert.equal(registry.KNOWN_IDS.has("spectrum-view"), false, "未上线的条目不算已注册的组件");
+  assert.equal(registry.KNOWN_IDS.has("spectrum-view"), true);
+  assert.equal(registry.KNOWN_IDS.has("spectrum-history"), false, "未上线的条目不算已注册的组件");
 });
 
 test("库里两半拼起来：live 在前、planned 在后，planned 也给尺寸以免页面为它写特例", () => {

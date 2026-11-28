@@ -164,6 +164,13 @@ class NodeDeclaration(BaseModel):
     protocol_version: int | None = Field(default=None, ge=0, le=255)
 
 
+class NodeLeaseCreate(BaseModel):
+    mode: str = "monitor"
+    owner: str = Field(min_length=1, max_length=120)
+    ttl_s: int = Field(default=30, ge=5, le=300)
+    write_access: bool = False
+
+
 class NodeCommand(BaseModel):
     """`POST /api/nodes/{id}/command` 的入参：一行原样发给板子的命令。
 
@@ -174,6 +181,24 @@ class NodeCommand(BaseModel):
     """
 
     command: str
+    write: bool = False
+    lease_id: str | None = None
+    site: int | None = None
+
+
+class LinkConnect(BaseModel):
+    """`POST /api/gateways/{id}/links` 的入参：握哪条端点、停不停 RotorHazard 认没认。
+
+    `ep` 不做形状校验：端点 id 长什么样只有桥说了算（`serial:` / `uart:` / `node:` 三种前缀，
+    中间是设备路径或节点 id），在这里猜一套正则就等于把桥的说法改成我们的说法。
+    认不出的 id 由 `LinkControl.connect` 拿**现取的端点表**回一句 `endpoint_not_found`。
+
+    `allow_stops_rh` 默认 False 是 R21 的落地：会停计时的介质（②a `uart-pl011`）必须由
+    调用方显式认一次，缺省拒绝比缺省放行安全——409 只是让人多点一次确认。
+    """
+
+    ep: str
+    allow_stops_rh: bool = False
 
 
 # --- S4：设置系统与布局 -------------------------------------------------------

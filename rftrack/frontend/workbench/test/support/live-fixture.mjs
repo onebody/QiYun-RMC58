@@ -134,6 +134,55 @@ export const samplesFrame = (overrides = {}) => ({
   ...overrides,
 });
 
+/** `spectrum` 帧：字段照抄 `services/capture.py::_spectrum()` 的发布口。 */
+export const spectrumFrame = (overrides = {}) => ({
+  kind: "spectrum",
+  ts: "2026-10-29T04:00:00+00:00",
+  site_id: 1,
+  gateway_id: 20,
+  node_id: 30,
+  transport_addr: "/dev/ttyAMA0",
+  display_name: "板 R1",
+  ep: 1,
+  source: "real",
+  seq: 7,
+  loKhz: 5658000,
+  startOffHz: -30000,
+  binHz: 20000,
+  detector: 1,
+  db: [-100.0, -80.0, -60.0],
+  ...overrides,
+});
+
+export const telemetryFrame = (overrides = {}) => ({
+  kind: "telemetry",
+  ts: "2026-10-29T04:00:00+00:00",
+  site_id: 1,
+  gateway_id: 20,
+  node_id: 30,
+  transport_addr: "/dev/ttyAMA0",
+  display_name: "板 R1",
+  ep: 1,
+  source: "real",
+  t_ms: 12345,
+  rotations: 10,
+  hops_total: 80,
+  rotation_mhz: 1000000,
+  hop_us_avg: 100,
+  hop_us_max: 120,
+  tune_us_avg: 30,
+  tune_us_max: 40,
+  capture_us_avg: 20,
+  dsp_us_avg: 10,
+  dsp_us_max: 15,
+  link_fill_pm: 120,
+  heap_free: 100000,
+  drops: 0,
+  capture_errors: 0,
+  running: true,
+  ...overrides,
+});
+
 export const eventRow = (id, overrides = {}) => ({
   event_id: id,
   ts: "2026-10-29T04:00:00+00:00",
@@ -171,6 +220,7 @@ export function harness(options = {}) {
     timers,
     now: time.now,
     staleAfterS: options.staleAfterS ?? 15,
+    telemetryStaleAfterS: options.telemetryStaleAfterS ?? 3,
     nodeCap: options.nodeCap ?? NODE_CAP,
     eventCap: options.eventCap ?? EVENT_CAP,
   });

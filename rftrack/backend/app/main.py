@@ -38,6 +38,7 @@ from .routers import (
     health,
     layouts,
     nodes,
+    node_kernel as node_kernel_routes,
     plugins,
     relays,
     samples,
@@ -56,6 +57,7 @@ from .services.capture import CapturePipeline
 from .services.dialer import DialCoordinator, HttpTransport
 from .services.live import LiveHub
 from .services.node_control import NodeControl
+from .services.node_kernel import NodeKernelService
 from .services.plugin_runtime import PluginRuntime
 from .services.replay import ReplayRunner
 from .services.retention import RetentionRunner
@@ -135,6 +137,7 @@ def create_app(
     #: 与页面共用一条会话、一把写锁，所以采集层照样看得见这些字节。建在桥之后是因为它要问桥
     #: "这条端点现在有没有人握着"——会停 RotorHazard 的板只有那时才允许再搭一个使用者（R21）。
     control = NodeControl(db, settings, hub, app_transport)
+    node_kernel = NodeKernelService(db, settings, control)
     #: 保留清理：`retention_*` 那两个键从 S4 起就有生效值，这个 runner 是它们第一次真的删数据。
     retention = RetentionRunner(db, settings)
     #: 告警引擎：读 `plugin_finding` 按规则落 `alert`。它不自己起上游，判定有没有新货由
@@ -202,6 +205,7 @@ def create_app(
     app.state.dialer = dialer
     app.state.bridge = hub
     app.state.control = control
+    app.state.node_kernel = node_kernel
     app.state.capture = capture
     app.state.plugins = plugin_runtime
     app.state.retention = retention
@@ -225,6 +229,7 @@ def create_app(
     app.include_router(relays.router)
     app.include_router(gateways.router)
     app.include_router(nodes.router)
+    app.include_router(node_kernel_routes.router)
     app.include_router(settings_routes.router)
     app.include_router(layouts.router)
     app.include_router(samples.router)

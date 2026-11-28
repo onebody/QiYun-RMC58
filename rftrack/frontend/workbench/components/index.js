@@ -5,9 +5,10 @@
  * 工厂签名统一为 `create(rt, deps)`：
  * - `rt` 是 Vue 命名空间（`h`/`ref`/`onMounted`/`onUpdated`/`nextTick`）。无构建形态下 Vue 是
  *   脚本注入的全局量，模块顶层不能 `import` 它；从参数拿，这些文件才能在 Node 里被断言。
- * - `deps` 是 `{store, context, live, actions, signal, registry, api}`。层级与场地上下文读
+ * - `deps` 是 `{store, context, live, kernel, actions, signal, registry, api}`。层级与场地上下文读
  *   `context` 的那份状态，写后端一律走 `store`（它有只读闸门与脏标记），实时帧读 `live`
- *   （整页一条 `/ws/live`），按时间取历史一律走 `api` 的 REST 端点——组件不许自己开第二条连接。
+ *   （整页一条 `/ws/live`），节点绑定、能力与写租约读 `kernel`，按时间取历史一律走 `api`
+ *   的 REST 端点——组件不许自己开第二条连接。
  */
 
 import * as registry from "../registry.js";
@@ -23,8 +24,10 @@ import { create as nodeRawIq } from "./node-rawiq.js";
 import { create as rssiTrend } from "./rssi-trend.js";
 import { create as signalEvents } from "./signal-events.js";
 import { create as siteTree } from "./site-tree.js";
+import { create as spectrumView } from "./spectrum-view.js";
 import { create as targetInspector } from "./target-inspector.js";
 import { create as unknownPlugin } from "./unknown-plugin.js";
+import { create as waterfallView } from "./waterfall-view.js";
 
 export const IMPLEMENTED = {
   "channel-matrix": channelMatrix,
@@ -40,6 +43,8 @@ export const IMPLEMENTED = {
   "node-console": nodeConsole,
   "node-rawiq": nodeRawIq,
   "site-tree": siteTree,
+  "spectrum-view": spectrumView,
+  "waterfall-view": waterfallView,
 };
 
 /** 注册表声明了但没有实现（对账用；正常应为空，非空就是这次发布少装了文件）。 */

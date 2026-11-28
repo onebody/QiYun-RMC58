@@ -20,11 +20,13 @@
  */
 
 import { createApi } from "./api.js";
+import { create as connectWizard } from "./components/connect-wizard.js";
 import { build as buildComponents, declaredWithoutImpl, implWithoutDeclared } from "./components/index.js";
 import { fmtClock, stageNote } from "./components/parts.js";
 import { createContext } from "./context.js";
 import * as grid from "./grid.js";
 import { createLive } from "./live.js";
+import { createNodeKernel } from "./node-kernel.js";
 import * as registry from "./registry.js";
 import { createStore } from "./store.js";
 import { statusPart as workspaceStatus, workspaceEntries } from "./workspaces.js";
@@ -47,6 +49,7 @@ export function mount(el, rtOverride) {
   // 判过期比后端那句 `node_offline`（`capture_silence_s`，默认 5 s）晚，是有意的：页面这一侧
   // 要覆盖"帧整体在进、只是这一拍的还没到"的抖动，而事件流已经把真断流先说出去了。
   const live = createLive({ base: api.base, location: globalThis.location, staleAfterS: 15 });
+  const kernel = createNodeKernel({ api, context, live, timers: globalThis });
   const store = createStore({ api, context, registry, timers: globalThis });
   const tick = ref(0);
   const signal = { tick, bump: () => { tick.value += 1; } };
@@ -56,6 +59,10 @@ export function mount(el, rtOverride) {
   const panel = ref("props");
   const notice = ref(null);
   const layoutName = ref("");
+  // 「连接节点」向导：开合与端点表都留在 app 这一层——组件只调 `actions`，状态不在组件里，
+  // 于是关掉再打开不会带出上一次的残留（`openConnect` 每次重取一次端点表）。
+  const connectOpen = ref(false);
+  const connectLinks = ref([]);
   // 观察器要等 workspace 元素真的渲染出来才有目标；卸载钩子必须在 setup 主体注册（见 root.setup）。
   let observer = null;
 
@@ -77,6 +84,7 @@ export function mount(el, rtOverride) {
       // 换订跟着 `context` 真正选中的那一个，而不是传进来的 `id`：非法 id 会被规范化成默认场地，
       // 跟着原始参数走就会订到一个页面上根本没显示的场地。
       live.attach(context.state.siteId);
+      await kernel.refreshSelected();
       // 「当前布局」只有一份真相：服务端按场地各存一份 `is_active`，所以切场地天然各留各的。
       await store.loadLayouts(id);
       restoreSelection(id);
@@ -225,6 +233,40 @@ export function mount(el, rtOverride) {
       signal.bump();
       return result;
     },
+
+    /** 「连接节点」向导的五个动作。连接/断开是**真改链路**，改完必须重取层级并 reconcile：
+     *  一块板连上或交还会改节点行的状态，树上与格子里说的是同一件事，不能只更新一半。 */
+    async openConnect() {
+      connectOpen.value = true;
+      connectLinks.value = [];
+      signal.bump();
+      if (context.state.gatewayId) await actions.loadLinks(context.state.gatewayId);
+    },
+    closeConnect() {
+      connectOpen.value = false;
+      connectLinks.value = [];
+      signal.bump();
+    },
+    async loadLinks(gatewayId) {
+      const body = await api.gatewayLinks(Number(gatewayId));
+      connectLinks.value = body.links || [];
+      signal.bump();
+      return body;
+    },
+    async connectLink(gatewayId, ep, allowStopsRh = false) {
+      const result = await api.connectLink(Number(gatewayId), ep, allowStopsRh);
+      await context.loadHierarchy(context.state.siteId);
+      context.reconcile();
+      await actions.loadLinks(gatewayId);
+      return result;
+    },
+    async disconnectLink(gatewayId, ep) {
+      const result = await api.disconnectLink(Number(gatewayId), ep);
+      await context.loadHierarchy(context.state.siteId);
+      context.reconcile();
+      await actions.loadLinks(gatewayId);
+      return result;
+    },
   };
 
   function report(message) {
@@ -244,8 +286,10 @@ export function mount(el, rtOverride) {
     context.persist();
   }
 
-  const deps = { store, context, live, actions, signal, registry, api };
+  const deps = { store, context, live, kernel, actions, signal, registry, api };
   const kit = buildComponents(rt, deps);
+  // 向导不是注册表格子：不进栅格、不进布局，由根渲染直接挂在工具栏下面。
+  const ConnectWizard = connectWizard(rt, deps);
 
   // --- 几何 -------------------------------------------------------------------
 
@@ -465,6 +509,7 @@ export function mount(el, rtOverride) {
         "本位置没有接入机"
       ),
       picker("板", ctx.scopeNodes, "node_id", (row) => row.display_name, ctx.nodeId, actions.selectNode, "这台接入机没有板"),
+      button("连接节点", () => actions.openConnect()),
       h("span", { class: "spacer" }),
       store.state.layouts.length
         ? h(
@@ -955,7 +1000,8 @@ export function mount(el, rtOverride) {
     // 工作区排在最前：同一台机器上开两个页签时，"这一页是哪一边"比"看的是哪块板"更先需要。
     // 它不进 `context.statusBar()`：那里说的是数据上下文（场地/位置/接入机/板），而工作区是
     // **这个页面本身**的事实，来源是 URL 与健康检查那一节，不是被选中的层级。
-    const parts = [workspaceStatus({ pathname: globalThis.location.pathname })].concat(bar.parts);
+    const parts = [workspaceStatus({ pathname: globalThis.location.pathname })]
+      .concat(bar.parts, kernel.statusParts());
     const calls = api.audit();
     const blocked = store.readOnlyReason();
     return h("footer", {
@@ -1046,6 +1092,8 @@ export function mount(el, rtOverride) {
     await context.boot({});
     // 连接先于布局：数据通路不该等"布局读回来了"才开始收帧，而格子什么时候出现是另一回事。
     live.attach(context.state.siteId);
+    kernel.start();
+    await kernel.refreshSelected();
     if (context.state.siteId) {
       await store.loadLayouts(context.state.siteId);
       // 刷新回来的不只是场地：点中的那一格也要在，否则面板先回到"没有选中"再被人重新点，
@@ -1074,6 +1122,7 @@ export function mount(el, rtOverride) {
         unwatchDrag();
         drag.value = null;
         // 页面级的那条推送也要还：留着它，卸载重挂（例如降级重建）就会在同一场地的桶里坐两位订阅者。
+        kernel.stop();
         live.close();
       });
       return () => {
@@ -1089,6 +1138,7 @@ export function mount(el, rtOverride) {
               : null,
           ]),
           toolbar(),
+          h(ConnectWizard, { open: connectOpen.value, links: connectLinks.value }),
           bootScreen() || h("div", { class: "cols" }, [library(), workspace(), propsPanel()]),
           h(statusBarView),
         ]);
@@ -1101,6 +1151,6 @@ export function mount(el, rtOverride) {
 
   // 产品内的诊断入口：排查"切场地有没有碰写端点""租约还得干净吗"不必再另开脚本。
   // `live` 也在里面：e2e 与人工排查读的是同一份连接账（帧数、来源、未知帧、跨场地行）。
-  globalThis.rftrackWorkbench = { api, context, store, registry, actions, live, instance, app };
-  return { api, context, store, actions, live, app: instance };
+  globalThis.rftrackWorkbench = { api, context, store, registry, actions, live, kernel, instance, app };
+  return { api, context, store, actions, live, kernel, app: instance };
 }

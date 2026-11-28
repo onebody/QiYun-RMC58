@@ -36,6 +36,8 @@ import {
   harness,
   point,
   samplesFrame,
+  spectrumFrame,
+  telemetryFrame,
 } from "./support/live-fixture.mjs";
 
 // --- 拨号地址 -----------------------------------------------------------------
@@ -284,6 +286,7 @@ test("换场地时那一窗脏账一起清：B 场地的页面里不许留着 A 
   const env = connected();
   const first = env.net.sockets[0];
   first.sent(samplesFrame());
+  first.sent(telemetryFrame());
   first.sent(eventFrame(15));
   env.live.backfill([eventRow(16, { site_id: 2 })]);
   assert.equal(env.live.status().cross_site_rows, 1);
@@ -295,6 +298,8 @@ test("换场地时那一窗脏账一起清：B 场地的页面里不许留着 A 
   assert.equal(status.nodes, 0, "快照还在路上，这段时间页面是空的，不是「还是刚才那些」");
   assert.equal(status.events, 0);
   assert.equal(status.frames, 0);
+  assert.equal(status.telemetry, 0);
+  assert.equal(status.last_telemetry_at, null);
   assert.equal(status.cross_site_rows, 0);
   assert.equal(status.last_frame_at, null);
   assert.equal(status.status, STATUS.CONNECTING);
@@ -342,7 +347,7 @@ test("不带偏移的 ISO 串按 UTC 折：naive 串交给 Date.parse 会被本�
 test("认不出的帧类型只记账不崩页：服务端将来加一种帧，这一页继续画它认得的", () => {
   const env = connected();
   env.net.sockets[0].sent(samplesFrame());
-  env.net.sockets[0].sent({ kind: "spectrum", site_id: 1 });
+  env.net.sockets[0].sent({ kind: "future_frame", site_id: 1 });
   env.net.sockets[0].sent("这不是 JSON");
   env.net.sockets[0].sent("null");
   assert.equal(env.live.status().unknown_frames, 1);
@@ -356,6 +361,93 @@ test("串场地的 WS 帧当场丢弃：分桶在服务端做，但这一页只�
   env.net.sockets[0].sent(samplesFrame({ site_id: 2 }));
   assert.equal(env.live.status().nodes, 0);
   assert.equal(env.live.status().unknown_frames, 1);
+});
+
+// --- 频谱帧 -------------------------------------------------------------------
+
+test("频谱帧按 (节点, LO) 递增版本；快照里的频谱一并合并", () => {
+  const env = connected();
+  const socket = env.net.sockets[0];
+  socket.sent(spectrumFrame());
+  socket.sent(spectrumFrame({ loKhz: 5677000, seq: 8 }));
+  const node = env.live.node(30);
+  assert.equal(node.spectra.size, 2);
+  assert.deepEqual(node.spectra.get(5658000).db, [-100.0, -80.0, -60.0]);
+  assert.equal(node.spectra.get(5677000).seq, 8);
+  assert.equal(node.spectraVersion, 2);
+  assert.equal(env.live.status().spectra, 2);
+  assert.equal(env.live.status().last_spectrum_at, T0, "帧的时刻要落到 epoch，新鲜度才判得出");
+
+  socket.sent({ kind: "snapshot", site_id: 1, samples: [], spectra: [spectrumFrame({ seq: 9 })], events: [] });
+  assert.equal(env.live.node(30).spectra.get(5658000).seq, 9);
+  assert.equal(env.live.status().spectra, 3);
+});
+
+test("形状不全的频谱帧只记坏帧，不建节点", () => {
+  const env = connected();
+  env.net.sockets[0].sent(spectrumFrame({ db: [] }));
+  env.net.sockets[0].sent(spectrumFrame({ loKhz: null }));
+  assert.equal(env.live.node(30), null);
+  assert.equal(env.live.status().bad_frames, 2);
+});
+
+test("换场地把频谱一并清空：旧场地的 LO 段不许留在新场地的页上", () => {
+  const env = connected();
+  env.net.sockets[0].sent(spectrumFrame());
+  assert.equal(env.live.node(30).spectra.size, 1);
+  env.live.attach(2);
+  env.net.sockets[1].opened();
+  assert.equal(env.live.node(30), null);
+  assert.equal(env.live.status().spectra, 0);
+  assert.equal(env.live.status().last_spectrum_at, null);
+});
+
+// --- 遥测帧 -------------------------------------------------------------------
+
+test("遥测增量按节点保留最后一帧，并有独立的三秒新鲜度", () => {
+  const env = connected();
+  const socket = env.net.sockets[0];
+  socket.sent(samplesFrame());
+  socket.sent(telemetryFrame({ t_ms: 100 }));
+  env.time.advance(1000);
+  socket.sent(telemetryFrame({
+    ts: "2026-10-29T04:00:01+00:00",
+    t_ms: 1100,
+    rotations: 11,
+  }));
+  const row = env.live.node(30);
+  assert.equal(row.telemetry.t_ms, 1100);
+  assert.equal(row.telemetry.rotations, 11);
+  assert.equal(row.telemetryAt, T0 + 1000);
+  assert.equal(env.live.telemetryStale(row), false);
+  env.time.advance(3001);
+  assert.equal(env.live.telemetryStale(row), true);
+  assert.equal(env.live.stale(row), false, "遥测过期不能把电平帧也说成过期");
+  assert.equal(env.live.status().telemetry, 2);
+});
+
+test("快照里的遥测走同一条合并路，旧板随快照消失", () => {
+  const env = connected();
+  const socket = env.net.sockets[0];
+  socket.sent({
+    kind: "snapshot",
+    site_id: 1,
+    samples: [],
+    spectra: [],
+    events: [],
+    telemetry: [telemetryFrame({ node_id: 30 }), telemetryFrame({ node_id: 31 })],
+  });
+  assert.equal(env.live.node(30).telemetry.running, true);
+  socket.sent({ kind: "snapshot", site_id: 1, samples: [], spectra: [], events: [], telemetry: [] });
+  assert.equal(env.live.node(30), null);
+  assert.equal(env.live.status().telemetry, 2);
+});
+
+test("没有 node_id 的遥测只记坏帧，不建节点行", () => {
+  const env = connected();
+  env.net.sockets[0].sent(telemetryFrame({ node_id: null }));
+  assert.equal(env.live.status().nodes, 0);
+  assert.equal(env.live.status().bad_frames, 1);
 });
 
 // --- 状态栏那一段 -------------------------------------------------------------

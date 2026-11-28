@@ -38,6 +38,7 @@ from app.services.frame_parser import (
     FRAME_LOG,
     FRAME_METRICS,
     FRAME_SPECTRUM,
+    FRAME_TELEMETRY,
     METRICS_HDR,
 )
 from app.services.ingest import reconcile
@@ -70,6 +71,7 @@ def frame(type_code: int, case: str) -> bytes:
 METRICS = frame(FRAME_METRICS, "metrics_full_3ch")
 LEVELS = frame(FRAME_LEVELS, "levels_mode_1")
 SPECTRUM = frame(FRAME_SPECTRUM, "spectrum_n_3")
+TELEMETRY = frame(FRAME_TELEMETRY, "telemetry")
 LOG = frame(FRAME_LOG, "log_frame_no_decoder")
 
 
@@ -572,7 +574,11 @@ def test_levels_frames_leave_the_ema_columns_null(client, chain):
 
 
 def test_frames_that_are_not_channel_points_are_counted_not_stored(client, chain):
-    """频谱与日志帧在 S6 不入库，但**必须数得出来**："没接线"与"没数据"不能长成同一个样子。"""
+    """频谱与日志帧在 S6 不入库，但**必须数得出来**："没接线"与"没数据"不能长成同一个样子。
+
+    频谱自 2026-11-28 起走 `/ws/live` 实时通路（不进 skip 名单），但这里没有认领表，
+    所以它落在 `spectra_unattributed` 那格——"板子在发、我们认不出是谁的"要单独能指认。
+    """
     main = chain["main"]
     pipeline = make_pipeline(client, publisher=FakePublisher())
     pipeline.feed(main["gateway_id"], main["ep"], SPECTRUM)
@@ -582,7 +588,9 @@ def test_frames_that_are_not_channel_points_are_counted_not_stored(client, chain
     pipeline.tick()
 
     status = pipeline.status()
-    assert status["skipped_frames"] == {"spectrum": 1, "log": 1}
+    assert status["skipped_frames"] == {"log": 1}
+    assert status["spectra_unattributed"] == 1
+    assert status["spectra_published"] == 0
     # `frames` 数的是"解出来的帧"，文本行不算帧：两个数各说各的事。
     assert status["frames"] == 2
     assert status["text_lines"] == 1
@@ -590,6 +598,102 @@ def test_frames_that_are_not_channel_points_are_counted_not_stored(client, chain
     assert summary_rows(client) == []
     # 桥的日志行只是数一下，绝不进环：那不是"某个槽位的一个观测值"。
     assert pipeline.store.series(main["gateway_id"], main["addr"], 0) == []
+
+
+def test_a_spectrum_frame_is_published_with_its_node_not_skipped(client, chain):
+    """频谱帧按归属发布到 `/ws/live`，字段与帧解析器一字不差；skip 名单不再数它。
+
+    顺序按生产来：先有一拍把归属表读进来，端点的地址由桥认领（`transport_addr`）。
+    在这之前到的频谱帧没有归属可依，只进 `spectra_unattributed`——见下一条。
+    """
+    main = chain["main"]
+    publisher = FakePublisher()
+    pipeline = make_pipeline(
+        client,
+        resolver=FakeResolver({main["gateway_id"]: {main["ep"]: main["addr"]}}),
+        publisher=publisher,
+    )
+    pipeline.tick()
+
+    pipeline.feed(main["gateway_id"], main["ep"], SPECTRUM, transport_addr=main["addr"])
+    pipeline.drain_all()
+    pipeline.tick()
+
+    (site_id, message), = publisher.messages
+    golden = CASES["spectrum_n_3"]["parsed"]
+    assert site_id == main["site_id"]
+    assert message["kind"] == "spectrum"
+    assert (message["node_id"], message["gateway_id"]) == (main["node_id"], main["gateway_id"])
+    assert message["transport_addr"] == main["addr"]
+    assert (message["loKhz"], message["startOffHz"], message["binHz"], message["detector"]) == (
+        golden["loKhz"],
+        golden["startOffHz"],
+        golden["binHz"],
+        golden["detector"],
+    )
+    assert message["db"] == golden["db"]
+    assert message["seq"] == golden["seq"]
+    status = pipeline.status()
+    assert status["spectra_published"] == 1
+    assert status["skipped_frames"].get("spectrum") is None
+
+
+def test_a_spectrum_frame_without_a_claimed_node_is_counted_not_buffered(client, chain):
+    """认领不上的频谱帧只记一个数：它是最新状态，攒陈旧帧没有意义。"""
+    main = chain["main"]
+    publisher = FakePublisher()
+    pipeline = make_pipeline(client, resolver=FakeResolver(), publisher=publisher)
+
+    run(client, pipeline, (main["gateway_id"], main["ep"], SPECTRUM))
+
+    assert publisher.messages == []
+    status = pipeline.status()
+    assert status["spectra_unattributed"] == 1
+    assert status["pending_points"] == 0
+
+
+def test_a_telemetry_frame_is_published_with_contract_field_names(client, chain):
+    main = chain["main"]
+    publisher = FakePublisher()
+    pipeline = make_pipeline(
+        client,
+        resolver=FakeResolver({main["gateway_id"]: {main["ep"]: main["addr"]}}),
+        publisher=publisher,
+    )
+    pipeline.tick()
+    pipeline.feed(main["gateway_id"], main["ep"], TELEMETRY, transport_addr=main["addr"])
+    pipeline.drain_all()
+    pipeline.tick()
+
+    (site_id, message), = publisher.messages
+    golden = CASES["telemetry"]["parsed"]
+    assert site_id == main["site_id"]
+    assert message["kind"] == "telemetry"
+    assert (message["node_id"], message["gateway_id"]) == (main["node_id"], main["gateway_id"])
+    assert message["t_ms"] == golden["tMs"]
+    assert message["rotations"] == golden["rotations"]
+    assert message["hops_total"] == golden["hopsTotal"]
+    assert message["rotation_mhz"] == round(golden["rotationHz"] * 1000)
+    assert message["link_fill_pm"] == round(golden["linkFill"] * 1000)
+    assert message["heap_free"] == golden["heapFree"]
+    assert message["drops"] == golden["drops"]
+    assert message["capture_errors"] == golden["captureErrors"]
+    assert message["running"] is True
+    status = pipeline.status()
+    assert status["telemetry_published"] == 1
+    assert status["skipped_frames"].get("telemetry") is None
+
+
+def test_a_telemetry_frame_without_a_claimed_node_is_counted_not_buffered(client, chain):
+    main = chain["main"]
+    publisher = FakePublisher()
+    pipeline = make_pipeline(client, resolver=FakeResolver(), publisher=publisher)
+    run(client, pipeline, (main["gateway_id"], main["ep"], TELEMETRY))
+
+    assert publisher.messages == []
+    status = pipeline.status()
+    assert status["telemetry_unattributed"] == 1
+    assert status["pending_points"] == 0
 
 
 def test_a_channel_index_the_backend_cannot_read_back_is_counted_not_stored(client, chain):

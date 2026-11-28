@@ -353,6 +353,12 @@ class CapturePipeline:
         self.publisher_errors = 0
         #: 事件另立一个数：`published` 是"帧消息"的条数，两件事混在一个数里就都说不清。
         self.events_published = 0
+        #: 频谱帧的两笔账：发布了几条（`/ws/live` 的 `spectrum` 消息），
+        #: 以及"板子在发、但认不出是哪块板的"有几条。后者不攒缓冲，见 `_spectrum`。
+        self.spectra_published = 0
+        self.spectra_unattributed = 0
+        self.telemetry_published = 0
+        self.telemetry_unattributed = 0
         self.unattributed = 0
         self.attributed_late = 0
         self.pending_dropped = 0
@@ -709,6 +715,13 @@ class CapturePipeline:
         self.frames += 1
         endpoint.frames_seen += 1
         decoded = frame_parser.decode(piece.type, piece.payload)
+        if decoded is not None and piece.type == frame_parser.FRAME_SPECTRUM:
+            # 频谱没有"槽位点"，但有自己的一条实时通路：它不是被丢掉的那类帧。
+            self._spectrum(endpoint, decoded)
+            return
+        if decoded is not None and piece.type == frame_parser.FRAME_TELEMETRY:
+            self._telemetry(endpoint, decoded)
+            return
         if decoded is None or "channels" not in decoded:
             endpoint.skipped_seen += 1
             self._count_skipped(FRAME_NAMES.get(piece.type, f"unknown_{piece.type}"))
@@ -727,6 +740,89 @@ class CapturePipeline:
         if not inside:
             return
         self._attribute(endpoint, inside, decoded, moment)
+
+    def _spectrum(self, endpoint: _Endpoint, decoded: dict[str, Any]) -> None:
+        """频谱帧：认领得上就发布，认不上只记一个数。
+
+        **不攒 pending**：待归属缓冲的理由是"迟到的电平帧和实时帧长成同一个样子出去"，
+        而频谱帧是最新状态——攒下一批陈旧频谱等于把"板子现在扫到哪"画成历史，是编造。
+        """
+        node = self._node_for(endpoint)
+        if node is None:
+            self.spectra_unattributed += 1
+            return
+        if self.publisher is None:
+            return
+        try:
+            self.publisher.publish(
+                node.site_id,
+                {
+                    "kind": "spectrum",
+                    "ts": utcnow().isoformat(),
+                    "site_id": node.site_id,
+                    "gateway_id": node.gateway_id,
+                    "node_id": node.node_id,
+                    "transport_addr": node.transport_addr,
+                    "display_name": node.display_name,
+                    "ep": endpoint.ep,
+                    "source": endpoint.source,
+                    "seq": decoded["seq"],
+                    "loKhz": decoded["loKhz"],
+                    "startOffHz": decoded["startOffHz"],
+                    "binHz": decoded["binHz"],
+                    "detector": decoded["detector"],
+                    "db": decoded["db"],
+                },
+            )
+        except Exception as exc:  # 发布口炸了不许打断采集：这一帧没交出去，账落在 errors 上
+            self.publisher_errors += 1
+            self.log.warning("live spectrum publish failed: %s", exc)
+            return
+        self.spectra_published += 1
+
+    def _telemetry(self, endpoint: _Endpoint, decoded: dict[str, Any]) -> None:
+        node = self._node_for(endpoint)
+        if node is None:
+            self.telemetry_unattributed += 1
+            return
+        if self.publisher is None:
+            return
+        try:
+            self.publisher.publish(
+                node.site_id,
+                {
+                    "kind": "telemetry",
+                    "ts": utcnow().isoformat(),
+                    "site_id": node.site_id,
+                    "gateway_id": node.gateway_id,
+                    "node_id": node.node_id,
+                    "transport_addr": node.transport_addr,
+                    "display_name": node.display_name,
+                    "ep": endpoint.ep,
+                    "source": endpoint.source,
+                    "t_ms": decoded["tMs"],
+                    "rotations": decoded["rotations"],
+                    "hops_total": decoded["hopsTotal"],
+                    "rotation_mhz": round(decoded["rotationHz"] * 1000),
+                    "hop_us_avg": decoded["hopUsAvg"],
+                    "hop_us_max": decoded["hopUsMax"],
+                    "tune_us_avg": decoded["tuneUsAvg"],
+                    "tune_us_max": decoded["tuneUsMax"],
+                    "capture_us_avg": decoded["captureUsAvg"],
+                    "dsp_us_avg": decoded["dspUsAvg"],
+                    "dsp_us_max": decoded["dspUsMax"],
+                    "link_fill_pm": round(decoded["linkFill"] * 1000),
+                    "heap_free": decoded["heapFree"],
+                    "drops": decoded["drops"],
+                    "capture_errors": decoded["captureErrors"],
+                    "running": decoded["running"],
+                },
+            )
+        except Exception as exc:
+            self.publisher_errors += 1
+            self.log.warning("live telemetry publish failed: %s", exc)
+            return
+        self.telemetry_published += 1
 
     def _attribute(
         self,
@@ -1290,6 +1386,10 @@ class CapturePipeline:
             "plugin_errors": self.plugin_errors,
             "published": self.published,
             "events_published": self.events_published,
+            "spectra_published": self.spectra_published,
+            "spectra_unattributed": self.spectra_unattributed,
+            "telemetry_published": self.telemetry_published,
+            "telemetry_unattributed": self.telemetry_unattributed,
             "published_readers": self.published_readers,
             "publisher_errors": self.publisher_errors,
             "nodes": len(self._refs),

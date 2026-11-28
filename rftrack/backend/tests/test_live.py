@@ -190,6 +190,81 @@ def test_a_late_subscriber_catches_up_on_what_was_published(app, sites):
     asyncio.run(scenario())
 
 
+def spectrum_frame(site_id: int, node_id: int, lo_khz: int, db=None) -> dict:
+    """一条与 `capture._spectrum` 同构的频谱帧：多段 LO 并存是拼接的材料。"""
+    return {
+        "kind": "spectrum",
+        "ts": "2026-10-29T00:00:00+00:00",
+        "site_id": site_id,
+        "gateway_id": 1,
+        "node_id": node_id,
+        "loKhz": lo_khz,
+        "startOffHz": -30000,
+        "binHz": 20000,
+        "detector": 1,
+        "db": db if db is not None else [-100.5, -80.0, -60.5],
+    }
+
+
+def test_the_snapshot_carries_the_latest_spectrum_per_node_and_lo(app, sites):
+    """一个节点多段 LO 都留着（拼接要用）；同 (节点, LO) 后到覆盖先到；别的场地不串。"""
+    main, away = sites
+    hub = LiveHub(Settings(db_path=app.state.settings.db_path))
+    app.state.live = hub
+    hub.publish(main, spectrum_frame(main, 30, 5658000))
+    hub.publish(main, spectrum_frame(main, 30, 5677000))
+    hub.publish(main, spectrum_frame(main, 31, 5658000))
+    hub.publish(main, spectrum_frame(main, 30, 5658000, db=[-90.0]))
+    hub.publish(away, spectrum_frame(away, 40, 5658000))
+
+    snapshot = hub.snapshot(main)
+    rows = [(row["node_id"], row["loKhz"], row["db"][0]) for row in snapshot["spectra"]]
+    assert rows == [(30, 5658000, -90.0), (30, 5677000, -100.5), (31, 5658000, -100.5)]
+    assert hub.snapshot(away)["spectra"][0]["node_id"] == 40
+    assert hub.status()["snapshot_spectra"] == 4
+
+
+def telemetry_frame(site_id: int, node_id: int, t_ms: int) -> dict:
+    return {
+        "kind": "telemetry",
+        "site_id": site_id,
+        "node_id": node_id,
+        "ts": "2026-10-29T00:00:00+00:00",
+        "source": "real",
+        "t_ms": t_ms,
+        "rotations": 10,
+        "hops_total": 80,
+        "rotation_mhz": 1000000,
+        "hop_us_avg": 100,
+        "hop_us_max": 120,
+        "tune_us_avg": 30,
+        "tune_us_max": 40,
+        "capture_us_avg": 20,
+        "dsp_us_avg": 10,
+        "dsp_us_max": 15,
+        "link_fill_pm": 120,
+        "heap_free": 100000,
+        "drops": 0,
+        "capture_errors": 0,
+        "running": True,
+    }
+
+
+def test_the_snapshot_carries_only_the_latest_telemetry_per_node(app, sites):
+    main, away = sites
+    hub = LiveHub(Settings(db_path=app.state.settings.db_path))
+    app.state.live = hub
+    hub.publish(main, telemetry_frame(main, 31, 200))
+    hub.publish(main, telemetry_frame(main, 30, 100))
+    hub.publish(main, telemetry_frame(main, 30, 300))
+    hub.publish(away, telemetry_frame(away, 99, 400))
+
+    snapshot = hub.snapshot(main)
+    assert [(row["node_id"], row["t_ms"]) for row in snapshot["telemetry"]] == [(30, 300), (31, 200)]
+    assert [row["node_id"] for row in hub.snapshot(away)["telemetry"]] == [99]
+    assert hub.status()["snapshot_telemetry"] == 3
+
+
 def test_the_snapshot_keeps_only_the_most_recent_events(app, sites):
     """事件窗是有界的：留最新 `live_event_window` 条，不是"这台进程活着以来的全部"。"""
     main, _ = sites

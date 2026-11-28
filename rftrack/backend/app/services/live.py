@@ -13,9 +13,9 @@ B 场地的事件**），这层就只有一个几何形状：分区做在**投�
 - **满队列丢最旧并计数，不关页**：`live_queue_limit` 之内留的是最新的那几条——"当前值"要的
   是新鲜，不是完整。把"笔记本合盖了"当成故障来治，代价是运营者正盯着的那一页变成"连不上"。
   丢了几条在 `/api/health` 的 `live.sites[].dropped` 里说得出，不静默。
-- **快照只回"我们真的发布过什么"**：新订阅连上来先发一份 `snapshot`（每块板最后那一帧 +
-  最近 `live_event_window` 条事件）。它不是从库里读的——读历史是 REST 的活；所以这份快照
-  既不会凭空造出一个当前值，也不会因为"库里有一行"就替这块板说"它在动"。
+- **快照只回"我们真的发布过什么"**：新订阅连上来先发一份 `snapshot`（每块板最后那一帧、
+  每段 LO 的最后一条频谱、最近 `live_event_window` 条事件）。它不是从库里读的——读历史是
+  REST 的活；所以这份快照既不会凭空造出一个当前值，也不会因为"库里有一行"就替这块板说"它在动"。
 - **离开只能在收侧看见**：这一页不发命令，但 ASGI 的 disconnect 是**读**出来的，不会自己变成
   异常。不去 `receive()`，桶里就会攒下一批"看起来还在收"的死订阅——队列攒满、丢弃计数一直涨，
   而 `/api/health` 报的订阅数是假的。所以发送与看门各一个任务，谁先到就收摊另一个。
@@ -111,6 +111,10 @@ class LiveHub:
         # 快照的两份底：`node_id → 最后那一帧`、以及每场地一条环形事件窗。
         self._latest: dict[int, dict[int, dict[str, Any]]] = {}
         self._events: dict[int, deque] = {}
+        #: 频谱的第三份底：`(node_id, loKhz) → 最后那一帧`。一个节点多段 LO 要全留着——
+        #: 页面按 LO 段拼接；只留最新一段等于把带宽裁成一段的宽度。
+        self._spectra: dict[int, dict[tuple[int, int], dict[str, Any]]] = {}
+        self._telemetry: dict[int, dict[int, dict[str, Any]]] = {}
         # --- 计数：每种损失各有一个数，"看起来在推"不是可交付的事实 ---
         self.published = 0
         self.delivered = 0
@@ -121,6 +125,9 @@ class LiveHub:
         #: 快照里"有几块板"。与 `_counts` 同一个理由：`status()` 不许遍历 `_latest`——
         #: 那个字典正在被事件循环加键，遍历它就是把 `dictionary changed size` 留给最说不清的时刻。
         self._snapshot_nodes = 0
+        #: 快照里"有几段频谱"（节点×LO）。同一条理由，同一个写法。
+        self._snapshot_spectra = 0
+        self._snapshot_telemetry = 0
 
     # --- 发布侧（采集层调用；同步、非阻塞）-----------------------------------
 
@@ -156,9 +163,24 @@ class LiveHub:
             )
             if window.maxlen:
                 window.append(message)
+        elif kind == "spectrum":
+            node_id = message.get("node_id")
+            lo_khz = message.get("loKhz")
+            if node_id is not None and lo_khz is not None:
+                rows = self._spectra.setdefault(site_id, {})
+                if (node_id, lo_khz) not in rows:
+                    self._snapshot_spectra += 1
+                rows[(node_id, lo_khz)] = message
+        elif kind == "telemetry":
+            node_id = message.get("node_id")
+            if node_id is not None:
+                rows = self._telemetry.setdefault(site_id, {})
+                if node_id not in rows:
+                    self._snapshot_telemetry += 1
+                rows[node_id] = message
 
     def snapshot(self, site_id: int) -> dict[str, Any]:
-        """这一层"目前知道"的全部：每块板最后那一帧 + 最近几条事件。"""
+        """这一层"目前知道"的全部：每块板最后那一帧、最近的频谱段、最近几条事件。"""
         return {
             "kind": SNAPSHOT,
             "site_id": site_id,
@@ -166,6 +188,14 @@ class LiveHub:
             "samples": [
                 self._latest[site_id][node_id]
                 for node_id in sorted(self._latest.get(site_id, {}))
+            ],
+            "spectra": [
+                self._spectra[site_id][key]
+                for key in sorted(self._spectra.get(site_id, {}))
+            ],
+            "telemetry": [
+                self._telemetry[site_id][node_id]
+                for node_id in sorted(self._telemetry.get(site_id, {}))
             ],
             "events": list(self._events.get(site_id, ())),
         }
@@ -284,5 +314,7 @@ class LiveHub:
             "dropped": self.dropped,
             "send_errors": self.send_errors,
             "snapshot_nodes": self._snapshot_nodes,
+            "snapshot_spectra": self._snapshot_spectra,
+            "snapshot_telemetry": self._snapshot_telemetry,
             "problem": self.problem(),
         }

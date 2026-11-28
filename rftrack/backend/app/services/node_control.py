@@ -50,6 +50,12 @@ from .ws_bridge import BridgeHub, Link, Refused, UpstreamClosed, bridge_ws_url
 
 LOG = logging.getLogger("rftrack.node_control")
 
+#: `Refused` 的理由词 → 给人看的一句话。`manual_hold` 是「连接节点」向导断开后留下的态：
+#: 只把词原样印出来，操作员看到的就是一个内部标识符，而不是"我刚才点过断开"。
+REFUSED_DETAILS = {
+    "manual_hold": "这块板已被手动断开：先在「连接节点」里重新连接",
+}
+
 #: 固件行缓冲是 `char line[128]` 且 `used + 1 < sizeof`（`commands.c` 的 `cmd_port_t`），
 #: 所以 126 字符是上限，超了它回 `ERR command_length`。在这里拦住是为了不白跑一趟。
 COMMAND_LIMIT = 126
@@ -268,7 +274,9 @@ class NodeControl:
                     status.HTTP_502_BAD_GATEWAY,
                     {
                         "reason": refused.reason,
-                        "detail": f"接不上这块板的上游：{refused.reason}",
+                        "detail": REFUSED_DETAILS.get(
+                            refused.reason, f"接不上这块板的上游：{refused.reason}"
+                        ),
                         "node_id": node.node_id,
                         "ep": ep,
                     },

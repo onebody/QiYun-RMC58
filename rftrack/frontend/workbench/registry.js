@@ -54,7 +54,7 @@ export const COMPONENTS = [
     workspace: "site",
     // 数据就是整页那条 `/ws/live`（推送里带全场地的帧），勾选哪些节点由 `nodes` 生效值定，
     // 没勾回落到当前单板；`slots` 生效值当横轴筛选。名字里没有"频谱"两个字是刻意的：
-    // 真频谱要频率分辨数据，`spectrum-view` 的 PLANNED 条目还在那里等着。
+    // 这格画的是离散频道电平；真频谱在 `spectrum-view`（频率轴来自频谱帧的 bin）。
     needs: ["live"],
     links: "channel",
   },
@@ -181,6 +181,28 @@ export const COMPONENTS = [
     needs: ["nodes"],
     links: "node",
   },
+  {
+    id: "spectrum-view",
+    name: "真实频谱",
+    summary: "板子扫到的连续频谱：按 LO 段拼接，实时线 + 最大保持（频率—幅度）",
+    size: { w: 6, h: 4 },
+    min: { w: 3, h: 3 },
+    source: "live",
+    workspace: "site",
+    needs: ["live"],
+    links: "channel",
+  },
+  {
+    id: "waterfall-view",
+    name: "真实瀑布图",
+    summary: "同一块板的时间—频率—幅度：每有新帧前进一行，色阶跟随噪底",
+    size: { w: 6, h: 4 },
+    min: { w: 3, h: 3 },
+    source: "live",
+    workspace: "site",
+    needs: ["live"],
+    links: "channel",
+  },
 ];
 
 /**
@@ -199,25 +221,13 @@ const CONSOLE_BASE = workspaceById("single-node").base;
 
 export const PLANNED = [
   {
-    id: "spectrum-view",
-    name: "真实频谱",
-    summary: "需要真实频率分辨数据",
+    id: "spectrum-history",
+    name: "频谱历史（逐 bin MAX 栅格）",
+    summary: "把实时频谱留成可回查的历史（尚未落库）",
     available: false,
     workspace: "site",
     reason:
-      "S6 的推送口只发 samples（电平帧）与 event 两类；频谱帧在采集层由 `capture.py` 的 `_frame()` 计入 skipped_frames 后整帧丢弃（名单在 `FRAME_NAMES`），页面这一侧没有那条通路。离散频道的 RSSI 不会冒充连续频谱（规范 §2.3）。P0 阶段 4 的栅格迁移与 `/api/spectrum` 接上的是这一条，组件骨架已经在 `components/spectrum-band.js`",
-    stage: "P0 阶段 4",
-  },
-  {
-    id: "waterfall-view",
-    name: "真实瀑布图",
-    summary: "需要频率—时间—幅度三轴真实采样",
-    available: false,
-    workspace: "site",
-    // 色表这一格在阶段 3.3 已经解决（`vendor/waterfall-lut.json` 与 `web/` 双向对拍），
-    // 剩下的还是那句话：这条链上没有频率分辨数据。写清楚哪一半已经好了，
-    // 是为了下一阶段的人不必重新查一遍"瀑布图到底缺什么"。
-    reason: "瀑布图的三轴要频谱帧或 RAW IQ，而 `/ws/live` 里没有这两类帧——缺的还是数据，不是颜色：256 项色表已由 `vendor/waterfall-lut.json` 与 `web/src/util/canvas.ts` 对拍复用（P0 阶段 3.3），本系统的原始 IQ 通路在原 `web/` 与 Android 端，不在这条链上",
+      "实时频谱已接通：`capture.py` 的 `_frame()` 已把频谱帧发布到 `/ws/live`，页面按 LO 段拼接显示。但逐 bin MAX 的历史栅格还没建：`spectrum_grid.py`、`spectrum_capture` 表与 `GET /api/spectrum` 都不存在。多页面共享历史、离开页面后的回查因此不可用；瀑布只活在当前这次打开期间",
     stage: "P0 阶段 4",
   },
   {

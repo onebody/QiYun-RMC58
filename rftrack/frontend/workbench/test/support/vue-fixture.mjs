@@ -42,6 +42,7 @@ export function fakeCanvas({ w = 240, h = 120 } = {}) {
     get(target, key) {
       if (key in target) return target[key];
       if (key === "canvas") return { width: w, height: h };
+      if (key === "createImageData") return (iw, ih) => ({ width: iw, height: ih, data: new Uint8ClampedArray(iw * ih * 4) });
       return (...args) => { ops.push([key, ...args]); };
     },
     set(target, key, value) { target[key] = value; return true; },

@@ -247,3 +247,70 @@ test("touched()：断言「切场地没碰写端点」用的就是它", async ()
   assert.equal(api.touched("/api/settings/global", "PUT"), false);
   assert.equal(api.touched("/api/relays", "GET"), true);
 });
+
+test("节点内核：命令扩展体、状态路径与租约路径", async () => {
+  const seen = [];
+  const api = createApi({
+    base: "/rftrack",
+    fetchImpl: fakeFetch(async (url, init) => {
+      seen.push([url, init.method, init.body]);
+      return response({ body: { id: "lease-1" } });
+    }),
+  });
+  await api.nodeCommand(1, "STATUS?", { write: true, lease_id: "l", site: 2 });
+  assert.deepEqual(seen[0], [
+    "/rftrack/api/nodes/1/command",
+    "POST",
+    JSON.stringify({ command: "STATUS?", write: true, lease_id: "l", site: 2 }),
+  ]);
+  await api.nodeKernel(1, 2);
+  assert.deepEqual(seen[1], ["/rftrack/api/nodes/1/kernel?site=2", "GET", undefined]);
+  const payload = { mode: "timer", owner: "a", ttl_s: 30, write_access: true };
+  await api.acquireNodeLease(1, 2, payload);
+  assert.deepEqual(seen[2], ["/rftrack/api/nodes/1/kernel/lease?site=2", "POST", JSON.stringify(payload)]);
+  await api.releaseNodeLease(1, 2, "l/1");
+  assert.deepEqual(seen[3], ["/rftrack/api/nodes/1/kernel/lease/l%2F1?site=2", "DELETE", undefined]);
+});
+
+test("「连接节点」三个调用：路径、方法、`ep` 编码，与 409 的 reason 原样透传", async () => {
+  const seen = [];
+  let reply = response({ body: { links: [] } });
+  const api = createApi({
+    base: "/rftrack",
+    fetchImpl: fakeFetch(async (url, init) => {
+      seen.push([url, init.method, init.body, init.headers]);
+      return reply;
+    }),
+  });
+
+  await api.gatewayLinks(4);
+  assert.deepEqual(seen[0], ["/rftrack/api/gateways/4/links", "GET", undefined, {}]);
+
+  // 端点号里有 `:` 与 `/`：POST 走 JSON body（原样），DELETE 走查询串（必须编码）。
+  // 编码错一个字符，后端 `endpoint_not_found`，页面上长得和"这块板真拔走了"一模一样。
+  await api.connectLink(4, "serial:/dev/widscan58-1");
+  assert.equal(seen[1][0], "/rftrack/api/gateways/4/links");
+  assert.equal(seen[1][1], "POST");
+  assert.deepEqual(JSON.parse(seen[1][2]), { ep: "serial:/dev/widscan58-1", allow_stops_rh: false });
+
+  // 默认 `allow_stops_rh: false` 是 R21 的前端那一半：写成 true 就等于把确认框做成摆设。
+  await api.connectLink(4, "uart:/dev/ttyAMA0", true);
+  assert.deepEqual(JSON.parse(seen[2][2]), { ep: "uart:/dev/ttyAMA0", allow_stops_rh: true });
+
+  await api.disconnectLink(4, "serial:/dev/widscan58-1");
+  assert.equal(seen[3][0], "/rftrack/api/gateways/4/links?ep=serial%3A%2Fdev%2Fwidscan58-1");
+  assert.equal(seen[3][1], "DELETE");
+  assert.equal(seen[3][2], undefined, "DELETE 不带请求体：后端从 Query 取 ep");
+  assert.deepEqual(seen[3][3], {}, "没有 body 就不该带 Content-Type");
+
+  reply = response({
+    status: 409,
+    body: { detail: { reason: "stops_rh_unconfirmed", medium: "uart-pl011", ep: "uart:/dev/ttyAMA0" } },
+  });
+  const error = await api.connectLink(4, "uart:/dev/ttyAMA0").then(() => null, (cause) => cause);
+  assert.ok(error instanceof ApiError);
+  assert.equal(error.status, 409);
+  assert.equal(error.reason, "stops_rh_unconfirmed");
+  assert.equal(error.detail.medium, "uart-pl011", "向导要按介质说清会停掉什么，不能只说「不行」");
+  assert.equal(api.touched("/api/gateways/4/links", "DELETE"), true);
+});

@@ -22,7 +22,7 @@ import test from "node:test";
 
 import * as registry from "../registry.js";
 import { IMPLEMENTED, build, declaredWithoutImpl, implWithoutDeclared } from "../components/index.js";
-import { connected, eventFrame, eventRow, point, samplesFrame } from "./support/live-fixture.mjs";
+import { connected, eventFrame, eventRow, point, samplesFrame, spectrumFrame } from "./support/live-fixture.mjs";
 import {
   clickNode,
   fakeCanvas,
@@ -1426,4 +1426,58 @@ test('综合分线：slots 配置是横轴筛选，档间不插值', () => {
   });
   assert.match(textOf(node), /横轴已按配置筛到 2 档/);
   assert.equal(textOf(node).includes("第 4 档"), false, "没进筛选的档不许出现");
+});
+
+// --- 真实频谱 ---------------------------------------------------------------
+
+test("真实频谱：没帧时说清缺的是哪条通路，不诊断天线", () => {
+  const { node } = render("spectrum-view", { effective: { refresh_ms: 500 } });
+  assert.match(textOf(node), /还没收到频谱帧/);
+});
+
+test("真实频谱：元信息说清板、段数、bin 数与检测器，画布真落笔", async () => {
+  const view = render("spectrum-view", {
+    frames: [spectrumFrame()],
+    effective: { refresh_ms: 500 },
+  });
+  assert.match(textOf(view.node), /板 R1 · 1 段 LO · 3 bin · 检测器 1/);
+  const surface = fakeCanvas();
+  view.rt.refs.find((row) => row.value === null).value = surface;
+  view.tree();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(surface.ops.filter(([op]) => op === "stroke").length >= 3, "网格 + 两条线都要真画");
+});
+
+test("真实频谱：超过 3 秒没有新帧就明说曲线是旧的", () => {
+  const view = render("spectrum-view", { frames: [spectrumFrame()], effective: { refresh_ms: 500 } });
+  view.time.advance(4000);
+  const tree = view.tree();
+  assert.match(textOf(tree), /秒没有新频谱帧/);
+});
+
+// --- 真实瀑布 ---------------------------------------------------------------
+
+test("真实瀑布：没帧时同样只说缺数据，色表不是借口", () => {
+  const { node } = render("waterfall-view", { effective: { refresh_ms: 250 } });
+  assert.match(textOf(node), /还没收到频谱帧/);
+});
+
+test("真实瀑布：有新帧才前进一行，画布上出现位图", async () => {
+  const view = render("waterfall-view", {
+    frames: [spectrumFrame()],
+    effective: { refresh_ms: 250 },
+  });
+  const surface = fakeCanvas();
+  view.rt.refs.find((row) => row.value === null).value = surface;
+  view.tree();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(surface.ops.some(([op]) => op === "putImageData"), "一帧之后必须有一行位图");
+  const rowsBefore = surface.ops.filter(([op]) => op === "putImageData").length;
+  view.tree(); // 同一版本、同一节拍：不该再落一行
+  assert.equal(surface.ops.filter(([op]) => op === "putImageData").length, rowsBefore);
+  view.socket = view.sockets[0];
+  view.socket.sent(spectrumFrame({ seq: 8 }));
+  view.tree();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(surface.ops.filter(([op]) => op === "putImageData").length, rowsBefore + 1);
 });

@@ -39,6 +39,9 @@ LOG = logging.getLogger("rftrack.ws_bridge")
 BRIDGE_WS_PATH = "/serial"
 #: 拒绝第二把钥匙的词与桥保持一致：页面不必为后端再学一套理由表。
 BUSY = "busy"
+#: 有人手动断开过这条端点：在被 `unsuppress` 之前，**后台**不许再自动握上它。
+#: 与 `busy` 不同源——`busy` 说的是"钥匙在别人手上"，这一条说的是"有人明确要求别再握"。
+MANUAL_HOLD = "manual_hold"
 #: 关闭理由的长度上限：Starlette 允许 123 字节，桥自己只截 100，我们跟桥一致。
 REASON_LIMIT = 100
 
@@ -235,6 +238,9 @@ class BridgeHub:
         self.observer_failures = 0
         self._sessions: dict[tuple[int, str], _Session] = {}
         self._opening: dict[tuple[int, str], asyncio.Lock] = {}
+        #: 手动断开过的端点。它是**运行时会话态**：进程重启就没了，自动收养随之恢复——
+        #: "这个进程现在握着谁"这件事落库只会在后端重启后变成假话。
+        self._suppressed: set[tuple[int, str]] = set()
 
     # --- 对客入口 ------------------------------------------------------------
 
@@ -273,6 +279,22 @@ class BridgeHub:
         """
         return self._sessions.get((gateway_id, ep))
 
+    # --- 手动断开（suppression）-----------------------------------------------
+    # 只闸 `acquire`（后台持有那一路），**不闸 `serve`**：页面透传是本模块的存在理由，
+    # "改了就不是透传"。手动断开管的是"别再自动握着这块板"，不去拦一个真人打开的页面。
+
+    def suppress(self, key: tuple[int, str]) -> None:
+        self._suppressed.add(key)
+
+    def unsuppress(self, key: tuple[int, str]) -> None:
+        self._suppressed.discard(key)
+
+    def is_suppressed(self, key: tuple[int, str]) -> bool:
+        return key in self._suppressed
+
+    def suppressed_keys(self) -> list[tuple[int, str]]:
+        return sorted(self._suppressed)
+
     async def acquire(self, link: Link) -> _Session:
         """握一条端点但不当读者。与 `serve` 共用 `_join`，所以页面随后连上来不会开第二条上游。
 
@@ -280,9 +302,24 @@ class BridgeHub:
         少减一次就等于把这块板永久占在一个已经没人用的命令通道上。
         """
         key = (link.gateway_id, link.ep)
+        if key in self._suppressed:
+            raise Refused(MANUAL_HOLD)
         session = await self._join(key, link)
         session.holders += 1
         return session
+
+    async def force_close(self, key: tuple[int, str], reason: str = "manual_disconnect") -> bool:
+        """无视剩余持有者与读者，把这条端点整个交还回去。返回有没有真关到东西。
+
+        与 `release` 的区别正是"不等最后一个使用者走"：手动断开要的是**现在**把 tty 还回去
+        （桥靠上游断开释放串口并把 RotorHazard 起回来）。别的持有者手上那份会话随之失效，
+        由它们自己的心跳收账——`release` 认得出"这已经不是我那条会话"，不会再关一次。
+        """
+        session = self._sessions.get(key)
+        if session is None:
+            return False
+        await self._drop(key, session, 1000, reason)
+        return True
 
     async def release(self, session: _Session) -> None:
         key = (session.link.gateway_id, session.link.ep)
@@ -444,4 +481,7 @@ class BridgeHub:
             "sessions": [session.as_dict() for session in self._sessions.values()],
             "upstreams": len(self._sessions),
             "observer_failures": self.observer_failures,
+            # 手动断开过、因此不再被自动收养的端点。健康检查里看得见，"为什么这块板没数据"
+            # 才不必靠人回想自己昨天点过什么。
+            "suppressed": [f"{gateway_id}:{ep}" for gateway_id, ep in self.suppressed_keys()],
         }
