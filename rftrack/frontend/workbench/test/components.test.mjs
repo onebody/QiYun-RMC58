@@ -1011,6 +1011,19 @@ test('热图：一次取数不带 slot，参数带场地与节点——分八次
   assertNoInference(view.node);
 });
 
+test('热图：摘要桶的 Unix 秒按真实秒显示，表头不能全压成同一时刻', async () => {
+  const view = await renderLoaded("channel-activity-heatmap", {
+    summary: summaryAnswer([
+      summaryRow({ slot: 0, ts_bucket: 1_764_172_800, rssi_mean: -40 }),
+      summaryRow({ slot: 0, ts_bucket: 1_764_172_801, rssi_mean: -41 }),
+      summaryRow({ slot: 0, ts_bucket: 1_764_172_802, rssi_mean: -42 }),
+    ]),
+  });
+  const ticks = walk(view.node).filter((node) => node.tag === "th").slice(1);
+  assert.deepEqual(ticks.map((tick) => textOf(tick.props)), ["16:00:00", "16:00:01", "16:00:02"]);
+  assert.match(findByClass(view.node, "heat-cell")[0].props.title, /16:00:00/);
+});
+
 test('热图：阈值生效时三色各说各话——越限、没越限、无均值不是一个颜色', async () => {
   const view = await renderLoaded("channel-activity-heatmap", {
     effective: { threshold_db: -70 },

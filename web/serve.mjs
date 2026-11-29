@@ -25,6 +25,7 @@ import dgram from "node:dgram";
 import { networkInterfaces } from "node:os";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createSerialCleanup } from "./serial-cleanup.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => {
@@ -174,6 +175,7 @@ server.on("error", (e) => {
 // One page per endpoint: the radio has a single owner, so a second page asking
 // for the same endpoint is refused with "busy" instead of interleaving frames.
 const pages = new Map(); // endpoint id -> page socket
+const serialCleanups = new WeakMap(); // serial page socket -> cleanup Promise
 const nodes = new Map(); // node id -> { socket, id, page }
 
 /* ---------- LAN discovery: Serves UDP beacons on port 45124 that both
@@ -609,15 +611,16 @@ server.on("upgrade", async (req, socket, head) => {
     if (!force) return void socket.end(wsCloseFrame("busy"));
     console.log(`bridge: evicting old holder of ${ep}`);
     old.end(wsCloseFrame("taken over"));
-    pages.delete(ep);
     // Give the old socket a tick to flush the close frame before we take over.
     await new Promise((r) => setImmediate(r));
-    // Serial ports are owned by bridgeSerial; release the port cleanly.
     if (ep.startsWith("serial:") || ep.startsWith("uart:")) {
       // bridgeSerial/bridgeUart already registered close handlers via
       // readFrames's onClose; they fire on socket "close", not "end", so
-      // force-close the socket to trigger cleanup.
+      // force-close the socket and wait until the tty is actually released.
       old.destroy();
+      await serialCleanups.get(old);
+    } else {
+      pages.delete(ep);
     }
   }
   const remote = /^node:(.+)$/.exec(ep);
@@ -713,19 +716,23 @@ async function bridgeSerial(socket, head, ep, path, afterClose) {
   };
   serial.on("data", onData);
   serial.on("error", onErr);
+  const { cleanup, release } = createSerialCleanup({
+    socket,
+    endpoint: ep,
+    serial,
+    pages,
+    onData,
+    onError: onErr,
+    afterClose,
+    onReleased: () => console.log(`serial: ${path} released`),
+  });
+  serialCleanups.set(socket, cleanup);
 
   readFrames(
     socket,
     head,
     (payload) => serial.write(payload),
-    () => {
-      if (pages.get(ep) !== socket) return;
-      pages.delete(ep);
-      serial.off("data", onData);
-      serial.off("error", onErr);
-      serial.close(() => console.log(`serial: ${path} released`));
-      afterClose?.();
-    },
+    release,
   );
 }
 

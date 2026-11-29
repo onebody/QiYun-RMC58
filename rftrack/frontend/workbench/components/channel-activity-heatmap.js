@@ -113,8 +113,8 @@ export function create(rt, deps) {
           mean === null || mean === undefined ? "heat-cell heat-cell--empty" : threshold !== null && mean >= threshold ? "heat-cell heat-cell--active" : "heat-cell heat-cell--idle";
         const titleFor = (r, slot, tick) =>
           r
-            ? `第 ${slot + 1} 档 ${fmtClock(r.ts_bucket, "UTC")} · 均值 ${r.rssi_mean === null ? "无（桶里没有点）" : `${r.rssi_mean.toFixed(1)} dBFS`}${threshold === null ? "" : ` · 判据 ≥ ${threshold} dBFS`}`
-            : `第 ${slot + 1} 档 ${fmtClock(tick, "UTC")} 无摘要行`;
+            ? `第 ${slot + 1} 档 ${fmtClock(r.ts_bucket * 1000, "UTC")} · 均值 ${r.rssi_mean === null ? "无（桶里没有点）" : `${r.rssi_mean.toFixed(1)} dBFS`}${threshold === null ? "" : ` · 判据 ≥ ${threshold} dBFS`}`
+            : `第 ${slot + 1} 档 ${fmtClock(tick * 1000, "UTC")} 无摘要行`;
 
         // 行先按 node_id 分组，再各自折成 [档位 → 该档的桶序列]。勾选节点按配置顺序出段
         // （行来自后端升序，组内直接排即可）；答案里冒出的配置外节点也画，但标 #id。
@@ -146,7 +146,7 @@ export function create(rt, deps) {
                 bucketTicks.sort((a, b) => a - b);
                 const slots = [...bySlot.keys()].sort((a, b) => a - b);
                 const tableNode = table(rt, {
-                  columns: ["档", ...bucketTicks.map((tick) => h("th", { class: "heat-tick", title: new Date(tick * 1000).toISOString() }, fmtClock(tick, "UTC")))],
+                  columns: ["档", ...bucketTicks.map((tick) => h("th", { class: "heat-tick", title: new Date(tick * 1000).toISOString() }, fmtClock(tick * 1000, "UTC")))],
                   rows: slots.map((slot) =>
                     h("tr", [
                       h("td", {

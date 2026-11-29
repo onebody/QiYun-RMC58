@@ -21,7 +21,7 @@
 
 import { createApi } from "./api.js";
 import { create as connectWizard } from "./components/connect-wizard.js";
-import { build as buildComponents, declaredWithoutImpl, implWithoutDeclared } from "./components/index.js";
+import { build as buildComponents, declaredWithoutImpl, implWithoutDeclared } from "./components/index.js?v=20261129";
 import { fmtClock, stageNote } from "./components/parts.js";
 import { createContext } from "./context.js";
 import * as grid from "./grid.js";
